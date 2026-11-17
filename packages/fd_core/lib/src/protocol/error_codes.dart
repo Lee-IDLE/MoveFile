@@ -1,0 +1,49 @@
+// ignore_for_file: constant_identifier_names
+
+/// Enum name is the wire string (§8).
+enum FdErrorCode {
+  NET_NO_WIFI,
+  NET_DIFFERENT_NETWORK,
+  NET_UNREACHABLE,
+  NET_NO_LAN,
+  SERVER_BIND_FAILED,
+  CONN_LOST,
+  PROTO_VERSION,
+  PROTO_BAD_FRAME,
+  AUTH_TOKEN_INVALID,
+  AUTH_UNKNOWN_DEVICE,
+  AUTH_KEY_MISMATCH,
+  AUTH_REVOKED,
+  SESSION_BUSY,
+  SHARE_NONE,
+  SHARE_CHANGED,
+  FILE_READ_FAILED,
+  FILE_CHANGED,
+  FILE_HASH_MISMATCH,
+  FILE_WRITE_FAILED,
+  DEST_NO_PERMISSION,
+  DEST_NO_SPACE,
+  DEST_INVALID_PATH,
+  CAMERA_DENIED,
+  QR_INVALID,
+  CANCELLED,
+  INTERNAL,
+}
+
+class FdError implements Exception {
+  const FdError(this.code, [this.message]);
+
+  final FdErrorCode code;
+  final String? message;
+
+  @override
+  String toString() =>
+      'FdError(${code.name}${message == null ? '' : ': $message'})';
+}
+
+FdErrorCode? fdErrorCodeFromName(String? name) {
+  for (final code in FdErrorCode.values) {
+    if (code.name == name) return code;
+  }
+  return null;
+}

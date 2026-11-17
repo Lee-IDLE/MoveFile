@@ -1,0 +1,153 @@
+import 'package:fd_core/fd_core.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../ui/error_text.dart';
+import '../../ui/theme.dart';
+import '../../ui/widgets/key_value_row.dart';
+import '../client_controller.dart';
+import 'connecting_screen.dart';
+import 'transfer_screen.dart';
+
+class ResultScreen extends StatelessWidget {
+  const ResultScreen({
+    super.key,
+    required this.controller,
+    required this.result,
+  });
+
+  final ClientController controller;
+  final TransferResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = context.tokens;
+    final (icon, color, title) = switch (result.outcome) {
+      TransferOutcome.completed => (
+          Icons.check_circle,
+          tokens.success,
+          '가져오기 완료',
+        ),
+      TransferOutcome.partial => (
+          Icons.warning_amber_rounded,
+          tokens.warning,
+          '일부 파일 실패',
+        ),
+      TransferOutcome.cancelled => (
+          Icons.cancel,
+          tokens.warning,
+          '전송을 취소했습니다',
+        ),
+      TransferOutcome.failed => (
+          Icons.error,
+          theme.colorScheme.error,
+          '전송이 중단되었습니다',
+        ),
+    };
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('결과')),
+      body: Padding(
+        padding: const EdgeInsets.all(AppTokens.s4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: AppTokens.s6),
+            Icon(icon, size: 64, color: color),
+            const SizedBox(height: AppTokens.s3),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.headlineSmall?.copyWith(color: color),
+            ),
+            if (result.code != null) ...[
+              const SizedBox(height: AppTokens.s2),
+              Text(
+                errorText(result.code!),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: AppTokens.s6),
+            KeyValueRow(label: '성공', value: formatCount(result.ok)),
+            KeyValueRow(label: '건너뜀', value: formatCount(result.skipped)),
+            KeyValueRow(label: '실패', value: formatCount(result.failed)),
+            KeyValueRow(label: '총 용량', value: formatBytes(result.totalBytes)),
+            KeyValueRow(
+              label: '소요 시간',
+              value: formatRemaining(result.duration),
+            ),
+            if (result.failures.isNotEmpty) ...[
+              const SizedBox(height: AppTokens.s2),
+              Expanded(
+                child: SingleChildScrollView(
+                  child: ExpansionTile(
+                    title: Text('실패 목록 (${result.failures.length})'),
+                    children: [
+                      for (final failure in result.failures)
+                        ListTile(
+                          dense: true,
+                          title: Text(failure.path),
+                          subtitle: Text(errorText(failure.code)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            SafeArea(
+              top: false,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _retry(context),
+                      child: const Text('다시 시도'),
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.s2),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => _done(context),
+                      child: const Text('완료'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _done(BuildContext context) {
+    if (controller.sessionAlive) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  void _retry(BuildContext context) {
+    if (controller.sessionAlive) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => TransferScreen(controller: controller),
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => ConnectingScreen(
+          controller: controller,
+          pair: controller.lastPair,
+          host: controller.lastHost,
+        ),
+      ),
+    );
+  }
+}

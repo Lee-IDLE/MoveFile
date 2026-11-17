@@ -1,0 +1,129 @@
+# FolderDownload 테스트 설계서 (1차)
+
+작성일: 2026-11-17 · 기준: `FolderDownload_설계서.md` §0 필수 통과 목록, `00-결정사항.md`
+
+## 1. 원칙
+
+- **7단계 테스트는 스크립트로만 한다.** 실제 앱 화면 조작은 8단계 검증에서 하며, 스크립트 테스트가 모두 통과한 뒤에만 시작한다(사용자 지시, 2026-11-17).
+- 실행기: pi(grok). 테스트 로그가 길면 `headroom_compress`로 압축한다.
+- 각 필수 통과 항목(①~⑦)은 하나 이상의 테스트 케이스(TC)에 연결된다. 스크립트로 확인할 수 없는 부분은 사유와 함께 "검증 이관"으로 표시한다.
+
+## 2. 테스트 환경과 제약
+
+| 항목 | 상태 | 영향 |
+|---|---|---|
+| Flutter 3.29.3, Dart SDK | 있음 | `dart test`, `flutter test` 가능 |
+| Visual Studio C++ 워크로드 | **없음** | `flutter build windows` 불가. Windows 화면 검증 전에 설치가 필요하다. 위젯 테스트(`flutter test`)는 flutter_tester에서 실행되므로 가능 |
+| Android 기기 | 미연결(사용자가 검증 시 연결 예정) | SAF, 카메라, 실제 WiFi 동작은 검증 단계로 이관 |
+| Android 라이선스 | 일부 미승인 | APK 빌드가 실패할 수 있음. 빌드 실패는 테스트 결과서에 기록 |
+
+## 3. 테스트 계층
+
+| 계층 | 도구 | 위치 | 대상 |
+|---|---|---|---|
+| L1 단위 | `dart test` | `packages/fd_core/test/` | URI, 암호, 프레임, 경로, 스캐너, 수신기 로직 |
+| L2 통합(루프백) | `dart test` | `packages/fd_core/test/loopback_*` | 127.0.0.1 실제 WebSocket, 서버 세션 ↔ 클라이언트 세션, LocalFileSource → LocalDirDestStore/MemoryDestStore |
+| L3 위젯 | `flutter test` | `app/test/` | W1/A4/A5/A6/A7 상태별 표시, 오류 문구, 설정 저장 |
+| L4 빌드·정적 | 스크립트 | `tool/test_all.sh` | `dart analyze`, `flutter analyze`, `flutter build apk --debug` |
+
+전체 실행 스크립트 `tool/test_all.sh`(테스트 단계에서 작성): L4 정적 분석 → L1/L2 → L3 → APK 빌드 순서로 실행하고, 단계별 결과(PASS/FAIL, 소요 시간)를 `.l-stack/test_run.log`에 남긴다.
+
+## 4. 필수 통과 항목 ↔ 테스트 케이스 매핑
+
+| 필수 통과 | 스크립트 TC | 검증 이관(사유) |
+|---|---|---|
+| ① QR 표시 | TC-01, TC-02, TC-03 | 실제 Windows 창에 QR이 표시되는지(VS 필요) |
+| ② 페어링, 양쪽 연결 상태 | TC-10~TC-18 | 실제 카메라 스캔(기기 필요) |
+| ③ Windows 폴더 선택 | TC-20~TC-24 | 폴더 선택 창 조작(VS 필요) |
+| ④ Android 저장 폴더 선택 | TC-30, TC-31 | SAF 선택 창과 Kotlin 채널 동작(기기 필요) |
+| ⑤ 전체 구조 복사 | TC-40~TC-49 | SAF 실제 쓰기(기기 필요) |
+| ⑥ 진행률과 끊김 오류 | TC-50~TC-56 | 실제 네트워크 차단 시 화면 표시(기기와 VS 필요) |
+| ⑦ 다른 네트워크 실패 | TC-60~TC-63 | 실제 다른 WiFi나 모바일 데이터 환경(기기 필요) |
+
+## 5. 테스트 케이스
+
+표기: 입력 → 기대 결과. 계층은 괄호 안에 적는다.
+
+### ① QR 표시
+
+- **TC-01 (L1)** `PairUri` 생성 → 파싱 왕복: 필드가 모두 일치. `k`는 32B, `t`는 16B, `h`는 1~4개, `v=1`.
+- **TC-02 (L1)** 잘못된 URI(스킴 오류, `v=2`, `k` 31B, `t` 누락, `h` 빈 값) → `QR_INVALID`.
+- **TC-03 (L3)** W1 위젯을 `listening` 상태(가짜 컨트롤러)로 렌더링 → `QrImageView`, 카운트다운 텍스트, `IP:포트` 텍스트가 존재. `NET_NO_LAN`이면 QR이 없고 배너가 표시됨.
+- **TC-04 (L1)** 토큰 수명: 5분이 지나면(가짜 시계) 새 토큰이 생성되고 이전 토큰은 무효. IP 후보가 바뀌어 QR을 갱신해도 토큰은 유지.
+
+### ② 페어링과 연결 상태
+
+- **TC-10 (L1)** 핸드셰이크 키 유도: 양쪽이 같은 `k_a2w`/`k_w2a`를 얻음. sW를 바꾸면 키가 달라짐.
+- **TC-11 (L1)** 프레임 암복호 왕복. counter 건너뜀이나 재전송 → 오류. 변조된 태그 → 오류.
+- **TC-12 (L2)** pair 성공: 루프백 서버(현재 토큰) ← 클라이언트 `auth{pair, token}` → `auth_ok{deviceId, deviceName, hosts, port}`. 서버 신뢰 목록에 클라이언트가 추가되고 토큰이 교체됨. 클라이언트는 `share_info`를 수신.
+- **TC-13 (L2)** 같은 토큰으로 두 번째 pair → `AUTH_TOKEN_INVALID`, close 4001.
+- **TC-14 (L2)** 만료된 토큰 → `AUTH_TOKEN_INVALID`.
+- **TC-15 (L2)** resume: 신뢰된 기기 → `auth_ok`. 신뢰되지 않은 기기 → `AUTH_UNKNOWN_DEVICE`.
+- **TC-16 (L2)** 클라이언트가 잘못된 sW로 연결 → 서버 복호 실패 → close 4001 → 클라이언트 오류 `AUTH_KEY_MISMATCH`.
+- **TC-17 (L2)** 활성 세션 A가 있을 때: 다른 기기 B가 연결 → `SESSION_BUSY`(4003). 같은 기기 A가 재연결 → 옛 세션 4005, 새 세션 활성.
+- **TC-18 (L2)** `hello.v=2` → `hello_err PROTO_VERSION` + 4002. 신뢰 해제 → `AUTH_REVOKED` + 4004, 클라이언트 오류 코드 매핑 확인(§5.2 표 전체를 파라미터화 테스트).
+- **TC-19 (L3)** 컨트롤러 상태 `connected(device)` → W1 상단 "연결됨: <기기명>", A4 상단 "연결됨" + PC 이름.
+
+### ③ Windows 폴더 선택
+
+- **TC-20 (L1)** 스캐너: 임시 폴더 트리(중첩 3단계, 빈 폴더, 0B 파일, 한글 이름, `Thumbs.db`, `desktop.ini`) → 엔트리 순서가 전위 DFS(파일 먼저, 이름순), 제외 항목은 `excluded`에 집계, 통계 정확.
+- **TC-21 (L1)** 링크와 정션 제외: `Link` 생성(Windows에서 권한이 없으면 skip 표시) → 매니페스트에 없음.
+- **TC-22 (L1)** 루트 이름: `D:\` → `Drive_D`. 금지 문자 치환, 빈 결과 → `PC_Folder`.
+- **TC-23 (L2)** 서버에서 폴더 선택 → 연결된 클라이언트가 `share_info(scanning)` → `share_info(ready, files, dirs, bytes)`를 수신.
+- **TC-24 (L2)** `manifest_req` 때마다 다시 스캔: 파일을 추가한 뒤 요청 → 새 `shareId`와 추가 파일이 포함됨. 이전 `shareId`로 `file_req` → `SHARE_CHANGED`(세션 유지). 전송 중 폴더 선택 API 호출 → 거부.
+
+### ④ Android 저장 폴더 선택
+
+- **TC-30 (L3)** `SafChannel`을 가짜 MethodChannel로 대체 → `pickTree` 결과가 A4에 label/저장 경로/여유 공간으로 표시. `hasPermission=false`면 `lastTreeUri`가 초기화됨.
+- **TC-31 (L1)** `SafDestStore` 로직(가짜 채널): 경로 해석 캐시, `.fdtmp-*` 정리, 대소문자 무시 `stat`, `createFile`/`rename` 이름 불일치 → `FILE_WRITE_FAILED`, `SecurityException` 코드 → `DEST_NO_PERMISSION`.
+
+### ⑤ 전체 구조 복사
+
+- **TC-40 (L2) 핵심** TC-20 트리 + 큰 파일(20 MiB, 청크 경계 아님) + 정확히 256 KiB 파일 → 루프백 전송 → `LocalDirDestStore` 결과의 상대경로 집합(빈 폴더 포함)이 소스와 같고, 파일마다 크기와 SHA-256이 일치. 결과 `completed`.
+- **TC-41 (L2)** 재실행: 같은 대상으로 다시 전송 → 모든 파일 skipped, 결과 `completed`, `ok=0`.
+- **TC-42 (L2)** 충돌 `copy`(기본): 대상에 내용이 다른 같은 이름 파일 → `이름 (1).ext` 생성, 원본 보존. 확장자 없음/점 파일 이름 규칙.
+- **TC-43 (L2)** 충돌 `overwrite`: 같은 상황 → 대상 파일이 새 내용으로 교체되고 사본 없음. 해시 불일치를 주입하면 기존 파일이 **보존**됨(검증 후에만 삭제).
+- **TC-44 (L2)** 종류 충돌: 대상에 파일 `x`가 있는데 소스는 디렉터리 `x/` → `x (1)/` 아래에 자손 생성. 반대 경우도 확인.
+- **TC-45 (L1)** 경로 검증: `..`, 절대경로, `\`, `:`, 제어문자, 255바이트 초과 세그먼트 → `DEST_INVALID_PATH`. 디렉터리가 실패하면 자손도 실패.
+- **TC-46 (L2)** 해시 불일치 주입(송신 측이 틀린 sha256을 보냄) → 1회 재시도 → 또 불일치 → `FILE_HASH_MISMATCH`, 결과 `partial`, 임시 파일 없음.
+- **TC-47 (L2)** 전송 중 소스 파일 크기 변경 → `FILE_CHANGED`, 나머지 파일은 계속 전송.
+- **TC-48 (L2)** 페이지 분할: 엔트리 2,500개(긴 경로 포함) → 페이지가 1000개 이하이고 각 JSON ≤ 512 KiB, 전체 수신 정확.
+- **TC-49 (L1)** 결과 판정표: (failed 0) completed, (failed>0, ok+skip>0) partial, (failed>0, ok+skip=0) failed, 파일 0개 → completed.
+
+### ⑥ 진행률과 끊김 오류
+
+- **TC-50 (L1)** 진행률 계산: `processedBytes`에 ok/skip/fail 크기와 현재 수신량이 포함, 재시도하면 현재 수신량 리셋, `totalBytes=0`일 때의 계산식.
+- **TC-51 (L2)** 전송 중 `progress` 메시지가 서버에 500 ms ± 200 ms 간격으로 도착하고, 값이 단조 증가하며, 마지막 값이 총계와 일치.
+- **TC-52 (L2)** 감시 타임아웃: 서버가 응답을 멈추도록(가짜 transport가 pong과 데이터를 보류) → 15초(테스트에서는 주입한 짧은 값) 후 클라이언트 `CONN_LOST`.
+- **TC-53 (L2)** 전송 중 서버 소켓 강제 종료 → 클라이언트 결과 `failed(CONN_LOST)`, 대상에 `.fdtmp-*`가 없음, 서버 상태 `listening`.
+- **TC-54 (L2)** 취소: 큰 파일 전송 중 `transfer_cancel` → `transfer_cancelled` 수신, 그 뒤 청크 없음, 임시 파일 삭제, 결과 `cancelled`, 서버 `connected`.
+- **TC-55 (L2)** 흐름 제어: ack를 보류하면 송신 측의 미확인 바이트가 16 MiB를 넘지 않음.
+- **TC-56 (L3)** A5와 W1 위젯이 진행률(%), 파일 수, 바이트, 속도를 표시. A6에 `CONN_LOST` 문구 표시.
+
+### ⑦ 다른 네트워크 실패
+
+- **TC-60 (L1)** `Connector` 판정(휴대폰 IP와 연결 함수 주입): 휴대폰 `192.168.1.5`, 후보 `192.168.0.12` 모두 실패 → `NET_DIFFERENT_NETWORK`.
+- **TC-61 (L1)** 같은 /24 후보 실패 → `NET_UNREACHABLE`. 휴대폰 IP null + 실패 → `NET_NO_WIFI`.
+- **TC-62 (L2)** 실제 소켓: 닫힌 포트의 127.0.0.1과 라우팅 불가 주소 `192.0.2.1`(TEST-NET-1)을 후보로 → 약 5초 안에 실패 판정(타임아웃 주입 가능). 하나라도 살아 있으면 그 연결을 사용.
+- **TC-63 (L3)** A3 실패 화면에 코드별 문구(§8)와 [다시 시도]/[QR 다시 스캔] 버튼 표시.
+
+### 공통·보안·로그
+
+- **TC-70 (L1)** 로그 마스킹: `token`/`key`/`priv`/`secret` → `***`, deviceId 축약, 경로는 INFO에서 기록되지 않음. 5 MiB 순환으로 최대 5개 파일.
+- **TC-71 (L1)** JSON 저장소: 원자적 저장, 모르는 `version` → `.bak`으로 옮기고 빈 상태. `conflictPolicy` 키가 없으면 `copy`.
+- **TC-72 (L3)** A7 설정: 기본 선택 "같은 이름 사본 저장". 덮어쓰기 선택 → 확인 대화상자 → [사용]을 누르면 저장, [취소]를 누르면 유지.
+- **TC-73 (L1)** DH 결과가 전부 0이면 연결 거부(저차수 점).
+- **TC-74 (L4)** `dart analyze`, `flutter analyze` 경고 0. `flutter build apk --debug` 성공(실패하면 원인 기록).
+
+## 6. 통과 기준
+
+- 모든 L1~L3 TC가 PASS이고 L4 정적 분석 경고가 0이면 → 8단계 검증으로 넘어간다.
+- APK 빌드 실패가 환경 문제(라이선스, SDK)라면 테스트 결과서에 "환경 차단"으로 기록하고, 검증 전에 사용자 조치를 요청한다.
+- 실패한 TC는 원인을 기록하고 9단계(보완)로 보낸다.
+
+## 7. 검증 단계(8단계) 이관 항목 요약
+
+| 항목 | 필요 조건 |
+|---|---|
+| Windows 창에서 QR, 폴더 선택 창, 진행률, 끊김 배너(①③⑥) | Visual Studio C++ 워크로드 설치 → `flutter run -d windows`, agent-desktop으로 조작 |
+| Android QR 스캔, SAF 선택, 실제 복사, 끊김, 다른 네트워크(②④⑤⑥⑦) | 사용자의 Android 폰을 USB(adb)로 연결 + PC와 같은 WiFi |

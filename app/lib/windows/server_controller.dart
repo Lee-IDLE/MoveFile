@@ -1,0 +1,416 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:fd_core/fd_core.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../common/settings_store.dart';
+import '../common/trusted_store.dart';
+import 'net_candidates.dart';
+
+enum ServerState { starting, listening, connected, transferring, error }
+
+class ServerController extends ChangeNotifier {
+  ServerController({
+    required this.identity,
+    required this.settings,
+    required this.trusted,
+  });
+
+  final Identity identity;
+  final WindowsSettingsStore settings;
+  final TrustedDeviceStore trusted;
+  final Sender sender = Sender();
+
+  ServerState state = ServerState.starting;
+  FdErrorCode? bindError;
+  bool netNoLan = false;
+  FdErrorCode? bannerCode;
+  int port = 0;
+  List<String> hosts = const [];
+  Uint8List? token;
+  DateTime tokenExpiry = DateTime.now();
+  PairUri? pairUri;
+  String? connectedName;
+  String? connectedDeviceId;
+  TransferProgress? progress;
+  TransferResult? lastResult;
+  String? lastResultNote;
+  String deviceId = '';
+  Uint8List publicKey = Uint8List(0);
+
+  HttpServer? _http;
+  SecureSession? _session;
+  String? _sessionDeviceId;
+  int _pending = 0;
+  Timer? _tick;
+  Timer? _hostsTimer;
+  Timer? _bannerTimer;
+  DateTime? _transferStart;
+
+  bool get qrVisible => pairUri != null && !netNoLan && bindError == null;
+
+  bool get canChangeFolder =>
+      state != ServerState.transferring && sender.state != ShareState.scanning;
+
+  bool get firewallBannerVisible => !settings.firewallBannerDismissed;
+
+  Duration get tokenRemaining {
+    final remaining = tokenExpiry.difference(DateTime.now());
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+
+  Future<void> start() async {
+    await settings.load();
+    await trusted.load();
+    deviceId = await identity.deviceId();
+    publicKey = await identity.publicKey();
+    await _refreshHosts();
+    await _bind();
+    sender.onChanged = () {
+      _syncState();
+      notifyListeners();
+    };
+    sender.onShareInfo = (_) => notifyListeners();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
+    _hostsTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _refreshHosts(),
+    );
+    final last = settings.lastSharePath;
+    if (last != null && Directory(last).existsSync()) {
+      await sender.setSource(LocalFileSource(last));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _bind() async {
+    for (final candidate in const [47823, 47824, 47825, 47826, 47827, 47828, 47829]) {
+      try {
+        _http = await HttpServer.bind(InternetAddress.anyIPv4, candidate);
+        port = candidate;
+        break;
+      } catch (_) {
+        continue;
+      }
+    }
+    if (_http == null) {
+      state = ServerState.error;
+      bindError = FdErrorCode.SERVER_BIND_FAILED;
+      return;
+    }
+    _http!.listen(_handleRequest);
+    state = ServerState.listening;
+    _newToken();
+    FdLog.info('server', 'server_listen', {
+      'port': port,
+      'hosts': hosts.join(','),
+    });
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    if (request.uri.path != '/fd') {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+    if (_pending >= 4) {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      await request.response.close();
+      return;
+    }
+    _pending++;
+    WebSocket? socket;
+    try {
+      socket = await WebSocketTransformer.upgrade(request);
+      final session = await SecureSession.accept(
+        transport: WsTransport(socket),
+        identity: identity,
+      ).timeout(const Duration(seconds: 10));
+      final authTimer = Timer(const Duration(seconds: 10), () {
+        if (!identical(_session, session)) session.close(code: 4001);
+      });
+      final subscription = session.messages.listen(
+        (message) => _onSessionMessage(session, message),
+      );
+      session.closed.then((error) {
+        subscription.cancel();
+        authTimer.cancel();
+        _pending--;
+        _onSessionClosed(session, error);
+      });
+    } catch (e) {
+      _pending--;
+      FdLog.warn('server', 'conn_fail', {'msg': '$e'});
+      try {
+        await socket?.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _onSessionMessage(SecureSession session, Message message) async {
+    if (message is AuthMsg) {
+      await _handleAuth(session, message);
+      return;
+    }
+    if (message is ProgressMsg) {
+      progress = TransferProgress(
+        totalFiles: message.totalFiles,
+        totalBytes: message.totalBytes,
+        doneFiles: message.doneFiles,
+        skippedFiles: message.skippedFiles,
+        failedFiles: message.failedFiles,
+        processedBytes: message.doneBytes,
+        currentPath: message.current,
+        currentReceived: 0,
+        bps: message.bps,
+      );
+      notifyListeners();
+      return;
+    }
+    if (message is TransferBegin) {
+      _transferStart = DateTime.now();
+      progress = null;
+      lastResult = null;
+      lastResultNote = null;
+      if (identical(_session, session)) state = ServerState.transferring;
+      notifyListeners();
+      return;
+    }
+    if (message is TransferEnd) {
+      final elapsed = _transferStart == null
+          ? Duration.zero
+          : DateTime.now().difference(_transferStart!);
+      lastResult = TransferResult(
+        outcome: message.result,
+        ok: message.ok,
+        skipped: message.skipped,
+        failed: message.failed,
+        totalBytes: progress?.totalBytes ?? 0,
+        duration: elapsed,
+        failures: const [],
+        code: message.code,
+      );
+      lastResultNote = message.result == TransferOutcome.cancelled
+          ? '휴대폰에서 전송을 취소했습니다'
+          : null;
+      progress = null;
+      if (identical(_session, session)) state = ServerState.connected;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleAuth(SecureSession session, AuthMsg message) async {
+    final peerPublicKey = session.peerStaticPublicKey;
+    if (peerPublicKey == null) {
+      await _reject(session, FdErrorCode.AUTH_KEY_MISMATCH, 4001);
+      return;
+    }
+    final deviceId = Identity.deviceIdOf(peerPublicKey);
+    final isPair = message.mode == 'pair';
+
+    if (isPair) {
+      final presented = message.token;
+      final currentToken = token;
+      final valid = presented != null &&
+          currentToken != null &&
+          DateTime.now().isBefore(tokenExpiry) &&
+          constantTimeEquals(presented, currentToken);
+      if (!valid) {
+        await _reject(session, FdErrorCode.AUTH_TOKEN_INVALID, 4001);
+        return;
+      }
+      _newToken();
+    } else if (trusted.find(deviceId) == null) {
+      await _reject(session, FdErrorCode.AUTH_UNKNOWN_DEVICE, 4001);
+      return;
+    }
+
+    final current = _session;
+    if (current != null && !current.isClosed) {
+      if (_sessionDeviceId == deviceId) {
+        _session = session;
+        _sessionDeviceId = deviceId;
+        unawaited(current.close(code: 4005));
+      } else {
+        await _reject(session, FdErrorCode.SESSION_BUSY, 4003);
+        return;
+      }
+    } else {
+      _session = session;
+      _sessionDeviceId = deviceId;
+    }
+
+    session.markAuthenticated();
+    connectedName = message.deviceName;
+    connectedDeviceId = deviceId;
+    state = ServerState.connected;
+    sender.bind(session);
+
+    final now = trustedNow();
+    await trusted.upsert(TrustedDevice(
+      deviceId: deviceId,
+      name: message.deviceName,
+      publicKey: b64urlEncode(peerPublicKey),
+      pairedAt: now,
+      lastSeenAt: now,
+    ));
+
+    await session.send(AuthOk(
+      deviceId: this.deviceId,
+      deviceName: Platform.localHostname,
+      hosts: hosts,
+      port: port,
+    ));
+    sender.emitShareInfo();
+    FdLog.info('session', 'auth_ok', {'peer': deviceId, 'mode': message.mode});
+    notifyListeners();
+  }
+
+  Future<void> _reject(
+    SecureSession session,
+    FdErrorCode code,
+    int closeCode,
+  ) async {
+    try {
+      await session.send(ErrorMsg(code: code));
+    } catch (_) {}
+    await session.close(code: closeCode);
+    FdLog.info('session', 'auth_fail', {'code': code.name});
+  }
+
+  void _onSessionClosed(SecureSession session, FdError? error) {
+    if (!identical(_session, session)) return;
+    _session = null;
+    _sessionDeviceId = null;
+    sender.unbind();
+    final wasTransferring = state == ServerState.transferring;
+    if (wasTransferring) {
+      lastResult = TransferResult(
+        outcome: TransferOutcome.failed,
+        ok: 0,
+        skipped: 0,
+        failed: 0,
+        totalBytes: progress?.totalBytes ?? 0,
+        duration: _transferStart == null
+            ? Duration.zero
+            : DateTime.now().difference(_transferStart!),
+        failures: const [],
+        code: error?.code ?? FdErrorCode.CONN_LOST,
+      );
+      lastResultNote = '연결 끊김';
+    }
+    progress = null;
+    connectedName = null;
+    connectedDeviceId = null;
+    state = ServerState.listening;
+    if (error?.code == FdErrorCode.CONN_LOST) {
+      bannerCode = error!.code;
+      _bannerTimer?.cancel();
+      _bannerTimer = Timer(const Duration(seconds: 10), () {
+        bannerCode = null;
+        notifyListeners();
+      });
+      FdLog.warn('session', 'conn_lost', {'reason': 'error'});
+    }
+    notifyListeners();
+  }
+
+  void _syncState() {
+    if (state == ServerState.connected && sender.transferring) {
+      state = ServerState.transferring;
+    } else if (state == ServerState.transferring && !sender.transferring) {
+      state = ServerState.connected;
+    }
+  }
+
+  Future<void> selectFolder(String path) async {
+    if (state == ServerState.transferring) return;
+    settings.lastSharePath = path;
+    await settings.save();
+    FdLog.info('scan', 'share_selected', {
+      'files': sender.scan?.files ?? 0,
+      'bytes': sender.scan?.bytes ?? 0,
+    });
+    await sender.setSource(LocalFileSource(path));
+    notifyListeners();
+  }
+
+  Future<void> revokeDevice(String deviceId) async {
+    await trusted.remove(deviceId);
+    final session = _session;
+    if (session != null && _sessionDeviceId == deviceId) {
+      try {
+        await session.send(const ErrorMsg(code: FdErrorCode.AUTH_REVOKED));
+      } catch (_) {}
+      await session.close(code: 4004);
+    }
+    notifyListeners();
+  }
+
+  Future<void> dismissFirewallBanner() async {
+    settings.firewallBannerDismissed = true;
+    await settings.save();
+    notifyListeners();
+  }
+
+  Future<void> openLogFolder() async {
+    final dir = FdLog.logDirectory;
+    if (dir == null) return;
+    await Process.run('explorer.exe', [dir.path]);
+  }
+
+  void _onTick() {
+    if (token != null && DateTime.now().isAfter(tokenExpiry)) {
+      _newToken();
+    }
+    notifyListeners();
+  }
+
+  Future<void> _refreshHosts() async {
+    final next = await netCandidates();
+    final changed = next.length != hosts.length ||
+        !List.generate(next.length, (i) => next[i] == hosts[i]).every((v) => v);
+    hosts = next;
+    netNoLan = hosts.isEmpty;
+    if (changed) {
+      _buildPairUri();
+      notifyListeners();
+    }
+  }
+
+  void _newToken() {
+    token = randomBytes(16);
+    tokenExpiry = DateTime.now().add(const Duration(minutes: 5));
+    _buildPairUri();
+    FdLog.info('server', 'qr_rotate', {'port': port});
+  }
+
+  void _buildPairUri() {
+    final currentToken = token;
+    if (currentToken == null || hosts.isEmpty || port == 0) {
+      pairUri = null;
+      return;
+    }
+    pairUri = PairUri(
+      deviceId: deviceId,
+      name: Platform.localHostname,
+      publicKey: publicKey,
+      token: currentToken,
+      port: port,
+      hosts: hosts,
+    );
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _hostsTimer?.cancel();
+    _bannerTimer?.cancel();
+    sender.unbind();
+    _session?.close();
+    _http?.close(force: true);
+    super.dispose();
+  }
+}

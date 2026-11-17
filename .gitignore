@@ -1,0 +1,20 @@
+# Build output
+build/
+.dart_tool/
+
+# Android signing (never commit)
+android/key.properties
+*.jks
+android/local.properties
+
+# Flutter plugin metadata
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Windows build ephemera
+windows/flutter/ephemeral/
+
+# IDE
+.idea/
+*.iml
+.vscode/
