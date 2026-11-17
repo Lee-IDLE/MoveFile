@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 같은 브랜치/PR에서 새 push가 오면 이전 실행은 취소한다.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 로컬 개발 환경과 동일한 버전으로 고정한다. 올릴 때는 이 값만 바꾼다.
+  FLUTTER_VERSION: "3.50.0"
+
+jobs:
+  test:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: fd_core - pub get
+        working-directory: packages/fd_core
+        run: dart pub get
+
+      - name: fd_core - analyze
+        working-directory: packages/fd_core
+        run: dart analyze --fatal-infos
+
+      - name: fd_core - test
+        working-directory: packages/fd_core
+        run: dart test
+
+      - name: app - pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: app - analyze
+        working-directory: app
+        run: flutter analyze --fatal-infos
+
+      - name: app - test
+        working-directory: app
+        run: flutter test
+
+  build-android:
+    name: Build Android (debug APK)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folderdownload-android-debug
+          path: app/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows (release)
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build Windows
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folderdownload-windows
+          path: app/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 7
