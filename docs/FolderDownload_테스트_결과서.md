@@ -295,3 +295,57 @@ bash tool/test_all.sh
 | ⑦ 다른 네트워크 | 서브넷 판정, 실제 소켓의 닫힌 포트·TEST-NET-1 실패, 살아 있는 호스트 선택, A3 문구 | 실제 다른 WiFi나 모바일 데이터 |
 
 스크립트로 닫을 수 있는 필수 통과 범위는 모두 통과했다. 설계서 §7의 창·기기 조작만 검증 이관이다.
+
+## 9. 재테스트 2 (보완 2차 이후)
+
+작성: 2026-11-18 12:14 (KST). 대상은 보완 2차의 실행 크래시다. `MainActivity`가 `FlutterActivity`가 아니라 `FlutterFragmentActivity`를 상속하게 바뀌었다. 제품 코드는 수정하지 않았고 커밋하지 않았다. 연결된 폰은 쓰지 않았다.
+
+### 9.1 실행
+
+```bash
+bash tool/test_all.sh
+```
+
+새 검사를 넣기 전에 기존 6단계를 한 번 돌렸다. 2026-11-18T12:02:33+09:00 ~ 12:03:45+09:00, 종료 코드 0. 다음 로그는 검사를 스위이트에 넣은 뒤의 재실행으로 덮였다.
+
+- 시작: 2026-11-18T12:12:22+09:00
+- 종료: 2026-11-18T12:13:39+09:00
+- 종료 코드: 0
+- 로그: `.l-stack/test_run.log`
+
+| 단계 | 결과 | 시간 |
+|---|---|---|
+| analyze_fd_core | PASS | 3s |
+| analyze_app | PASS | 15s |
+| dart_test | PASS (52) | 28s |
+| flutter_test | PASS (35) | 11s |
+| build_apk | PASS | 7s |
+| android_activity | PASS | 2s |
+| build_windows | PASS | 11s |
+
+`dart analyze --fatal-infos`, `flutter analyze --fatal-infos`는 issue 0. TC 단언은 바꾸지 않았다. 집계는 §8과 같다. PASS 47, FAIL 0.
+
+### 9.2 새 검사
+
+이 클래스의 버그는 analyze, 단위 테스트, APK 빌드를 모두 통과한 상태에서 잡혔다. `SafPlugin` 생성자가 `activity as ComponentActivity`로 `registerForActivityResult`를 부르고, 그 생성자는 `configureFlutterEngine`에서 항상 실행된다. `FlutterActivity`는 `ComponentActivity`가 아니다. 기기 없이 걸 수 있는 회귀라 스위이트에 넣었다.
+
+- `tool/check_android_activity.py`. `tool/test_all.sh`의 `build_apk` 다음 `android_activity` 단계.
+- 주석을 지운 소스에서 `MainActivity`가 `FlutterFragmentActivity()`를 상속하고 `super.configureFlutterEngine`을 호출하는지. 주석만 `FlutterFragmentActivity`인 경우는 자체 검사가 거부한다.
+- `SafPlugin`이 여전히 `ComponentActivity` 캐스트 뒤 `registerForActivityResult`를 호출하는지. 이 결합이 사라지면 검사가 실패한다.
+- 매니페스트 런처가 `.MainActivity`이고 `flutterEmbedding`이 2인지.
+- 디버그 `MainActivity.class`의 상위 클래스가 `FlutterFragmentActivity`이고, 바이트코드가 `super.configureFlutterEngine`을 호출하는지. 클래스 파일이 소스보다 늦거나 APK가 클래스보다 늦으면 실패.
+- 이 엔진의 `flutter_embedding_debug`에서 `FlutterFragmentActivity`가 `FragmentActivity`를 상속하는지. 매니페스트 병합 보고서의 `androidx.fragment:fragment:1.7.1`이 `ComponentActivity`를 상속하고, `androidx.activity:activity:1.8.1`에 `registerForActivityResult`가 있는지.
+
+수정 전 소스(`class MainActivity : FlutterActivity()`)면 이 단계는 실패한다. 빌드 성공만으로는 같은 크래시를 넣지 못한다.
+
+### 9.3 검증 이관
+
+위 검사는 액티비티 타입 불일치로 생긴 실행 즉시 크래시를 기기 없이 막는다. 프로세스를 띄우지는 않는다. 다음은 여전히 검증 이관이다.
+
+| 항목 | 사유 |
+|---|---|
+| 앱 실행, 첫 화면 | 캐스트 경로는 정적으로 막았다. 프로세스 기동은 기기가 필요하다 |
+| `registerForActivityResult`를 STARTED 이전에 등록하는지 | 임베딩 `onCreate` 호출 순서는 이번에 실행하지 않았다 |
+| 폴더 선택, 권한 유지, QR 카메라, 실제 전송 | 보완 2차 §5. `FlutterFragmentActivity`에서 `mobile_scanner` 미리보기가 붙는지도 기기에서 봐야 한다 |
+
+선택기가 열린 상태에서 액티비티가 죽으면 `pendingPick`의 Future가 안 끝나는 것은 이번 수정 범위 밖이고, 스크립트로도 넣지 않았다.

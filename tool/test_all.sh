@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L4 runner: analyze → unit/integration → widget → apk → windows.
+# L4 runner: analyze → unit/integration → widget → apk → activity superclass → windows.
 # Stage lines go to the console. Full output goes to .l-stack/test_run.log.
 set -u
 
@@ -38,6 +38,7 @@ stage analyze_app bash -c "cd '$ROOT/app' && flutter analyze --fatal-infos"
 stage dart_test bash -c "cd '$ROOT/packages/fd_core' && dart test --reporter=compact"
 stage flutter_test bash -c "cd '$ROOT/app' && flutter test --reporter=compact"
 stage build_apk bash -c "cd '$ROOT/app' && flutter build apk --debug"
+stage android_activity python "$ROOT/tool/check_android_activity.py"
 stage build_windows bash -c "cd '$ROOT/app' && flutter build windows --debug"
 
 echo "finished $(date -Iseconds) fail=$fail" | tee -a "$LOG"
