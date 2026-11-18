@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:fd_core/fd_core.dart';
@@ -188,12 +189,37 @@ void main() {
     expect(find.textContaining('50%'), findsOneWidget);
     expect(find.textContaining('1/4 파일'), findsOneWidget);
     expect(find.textContaining('1.0 KB/2.0 KB'), findsOneWidget);
+    // Design §5 / G1: 1024 B/s → `1.0 KB/s`, not a fixed MB/s scale.
     expect(find.textContaining('1.0 KB/s'), findsOneWidget);
+    expect(find.textContaining('0.0 MB/s'), findsNothing);
 
     await _pump(tester, const Scaffold(body: TransferProgressView(progress: progress)));
     expect(find.textContaining('50%'), findsOneWidget);
     expect(find.textContaining('1/4 파일'), findsOneWidget);
+    expect(find.textContaining('1.0 KB/2.0 KB'), findsOneWidget);
     expect(find.textContaining('1.0 KB/s'), findsOneWidget);
+    expect(find.textContaining('0.0 MB/s'), findsNothing);
+
+    const fast = TransferProgress(
+      totalFiles: 1,
+      totalBytes: 3 * 1024 * 1024,
+      doneFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      processedBytes: 1572864,
+      currentPath: 'clip.mp4',
+      currentReceived: 1572864,
+      bps: 1572864,
+    );
+    await _pump(tester, const Scaffold(body: TransferProgressView(progress: fast)));
+    expect(find.textContaining('1.5 MB/s'), findsOneWidget);
+
+    // Design §5 examples, exact strings (1024 base, one decimal, same scale as sizes).
+    expect(formatSpeed(512), '512 B/s');
+    expect(formatSpeed(1024), '1.0 KB/s');
+    expect(formatSpeed(5500000), '5.2 MB/s');
+    expect(formatSpeed(1024 * 1024 * 1024), '1.0 GB/s');
+    expect(formatSpeed(1572864), '1.5 MB/s');
 
     final android = _client(dir);
     await _pump(
@@ -213,6 +239,143 @@ void main() {
       ),
     );
     expect(find.textContaining('연결이 끊어졌습니다'), findsOneWidget);
+
+    // Design §5: automatic B/s, KB/s, MB/s, GB/s. Measured examples, not `0.0 MB/s`.
+    const bytesPerSec = TransferProgress(
+      totalFiles: 1,
+      totalBytes: 2048,
+      doneFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      processedBytes: 512,
+      currentPath: 'note.txt',
+      currentReceived: 512,
+      bps: 512,
+    );
+    windows.progress = bytesPerSec;
+    await _pump(tester, WindowsMainScreen(controller: windows));
+    expect(find.textContaining('512 B/s'), findsOneWidget);
+    expect(find.textContaining('KB/s'), findsNothing);
+    expect(find.textContaining('MB/s'), findsNothing);
+    expect(find.textContaining('GB/s'), findsNothing);
+    await _pump(tester, const Scaffold(body: TransferProgressView(progress: bytesPerSec)));
+    expect(find.textContaining('512 B/s'), findsOneWidget);
+    expect(find.textContaining('KB/s'), findsNothing);
+    expect(find.textContaining('MB/s'), findsNothing);
+    expect(find.textContaining('GB/s'), findsNothing);
+
+    const designMb = TransferProgress(
+      totalFiles: 1,
+      totalBytes: 11000000,
+      doneFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      processedBytes: 5500000,
+      currentPath: 'clip.mp4',
+      currentReceived: 5500000,
+      bps: 5500000,
+    );
+    windows.progress = designMb;
+    await _pump(tester, WindowsMainScreen(controller: windows));
+    expect(find.textContaining('5.2 MB/s'), findsOneWidget);
+    expect(find.textContaining('5.2 KB/s'), findsNothing);
+    await _pump(tester, const Scaffold(body: TransferProgressView(progress: designMb)));
+    expect(find.textContaining('5.2 MB/s'), findsOneWidget);
+    expect(find.textContaining('5.2 KB/s'), findsNothing);
+
+    const designGb = TransferProgress(
+      totalFiles: 1,
+      totalBytes: 2 * 1024 * 1024 * 1024,
+      doneFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      processedBytes: 1024 * 1024 * 1024,
+      currentPath: 'disk.img',
+      currentReceived: 1024 * 1024 * 1024,
+      bps: 1024 * 1024 * 1024,
+    );
+    windows.progress = designGb;
+    await _pump(tester, WindowsMainScreen(controller: windows));
+    expect(find.textContaining('1.0 GB/s'), findsOneWidget);
+    await _pump(tester, const Scaffold(body: TransferProgressView(progress: designGb)));
+    expect(find.textContaining('1.0 GB/s'), findsOneWidget);
+  });
+
+  testWidgets('TC-56 the first second shows 계산 중… and not an absurd ETA', (tester) async {
+    const start = TransferProgress(
+      totalFiles: 6,
+      totalBytes: 20 * 1024 * 1024,
+      doneFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      processedBytes: 37,
+      currentPath: 'a/b/c/note.txt',
+      currentReceived: 37,
+      bps: 0,
+    );
+    await _pump(tester, const Scaffold(body: TransferProgressView(progress: start)));
+    expect(find.textContaining('계산 중…'), findsOneWidget);
+    expect(find.textContaining('분 남음'), findsNothing);
+    expect(find.textContaining('초 남음'), findsNothing);
+    // Before a measurement there is no speed unit, including `B/s`.
+    expect(find.textContaining('B/s'), findsNothing);
+  });
+
+  testWidgets('TC-56 A6 stays until 완료 or 다시 시도; back does not dismiss it', (tester) async {
+    final dir = await _temp(tester, 'fd_tc56_a6_');
+    final controller = _client(dir);
+    controller.state = ConnState.connected;
+    controller.hostName = 'DESKTOP-PC';
+    const result = TransferResult(
+      outcome: TransferOutcome.completed,
+      ok: 6,
+      skipped: 0,
+      failed: 0,
+      totalBytes: 21400000,
+      duration: Duration(seconds: 5),
+      failures: [],
+    );
+
+    await _pump(tester, ReadyScreen(controller: controller));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => ResultScreen(controller: controller, result: result),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('가져오기 완료'), findsOneWidget);
+    expect(find.text('결과'), findsOneWidget);
+    expect(find.text('완료'), findsOneWidget);
+    expect(find.text('다시 시도'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('가져오기 완료'), findsOneWidget);
+
+    // Session drop after a successful transfer used to replace the top route
+    // from A4 and wipe A6 (§4.1: A6 leaves only via the two buttons).
+    controller.state = ConnState.failed;
+    controller.failure = FdErrorCode.CONN_LOST;
+    controller.notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('가져오기 완료'), findsOneWidget);
+    expect(find.text('결과'), findsOneWidget);
+    expect(find.text('연결'), findsNothing);
+    expect(find.text('PC와 연결을 끊을까요?'), findsNothing);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('가져오기 완료'), findsOneWidget);
+    expect(find.text('결과'), findsOneWidget);
+    expect(find.text('PC와 연결을 끊을까요?'), findsNothing);
+
+    await tester.tap(find.text('완료'));
+    await tester.pumpAndSettle();
+    expect(find.text('가져오기 완료'), findsNothing);
+    expect(find.text('결과'), findsNothing);
   });
 
   testWidgets('TC-63 A3 shows each error text and the two actions', (tester) async {

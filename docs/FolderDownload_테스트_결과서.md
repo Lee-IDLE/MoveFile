@@ -349,3 +349,107 @@ bash tool/test_all.sh
 | 폴더 선택, 권한 유지, QR 카메라, 실제 전송 | 보완 2차 §5. `FlutterFragmentActivity`에서 `mobile_scanner` 미리보기가 붙는지도 기기에서 봐야 한다 |
 
 선택기가 열린 상태에서 액티비티가 죽으면 `pendingPick`의 Future가 안 끝나는 것은 이번 수정 범위 밖이고, 스크립트로도 넣지 않았다.
+
+## 10. 재테스트 3 (보완 3차 이후)
+
+작성: 2026-11-18 17:41 (KST). 대상은 보완 3차(`ee51e28`)의 SAF 평탄화, 끊김 감지 지연, A6 소실, 초반 ETA이다. 제품 코드는 수정하지 않았고 커밋하지 않았다. 연결된 폰은 쓰지 않았다.
+
+### 10.1 실행
+
+```bash
+bash tool/test_all.sh
+```
+
+- 시작: 2026-11-18T17:39:04+09:00
+- 종료: 2026-11-18T17:40:31+09:00
+- 종료 코드: 1
+- 로그: `.l-stack/test_run.log`
+
+| 단계 | 결과 | 시간 |
+|---|---|---|
+| analyze_fd_core | PASS | 2s |
+| analyze_app | PASS | 11s |
+| dart_test | PASS (54) | 26s |
+| flutter_test | FAIL | 11s |
+| build_apk | PASS | 23s |
+| android_activity | PASS | 2s |
+| saf_parent | PASS | 1s |
+| build_windows | PASS | 11s |
+
+`dart analyze --fatal-infos`, `flutter analyze --fatal-infos`는 issue 0. flutter 스위트는 37 PASS, 1 FAIL. 실패는 TC-56 속도 단위 하나다.
+
+### 10.2 새·바뀐 테스트
+
+| TC | 변경 | 결과 |
+|---|---|---|
+| TC-31 | 기존 줄(캐시, `.fdtmp-*` 정리, 대소문자 `stat`, 이름 불일치, `DEST_NO_PERMISSION`)은 유지. 추가: 가짜 트리 URI와 문서 URI를 구분하는 `fd/saf` 채널에서 깊이 ≥3 `ensureRoot`/`ensureDir`/`openWrite`/`rename`. 결과 트리가 소스 상대경로 집합(빈 폴더 포함)과 같은지. | PASS |
+| TC-52 | 기존 클라이언트 줄은 유지하되, 죽은 피어(close/`done`이 안 끝남)로 바꾼다. 주입 `watchdogTimeout` 1.5 s(15 s의 10배). 하한은 타임아웃−50 ms. 상한은 타임아웃+1 s 틱+300 ms close 상한+400 ms 슬랙. Android와 Windows 둘 다. | PASS |
+| TC-56 | %, 파일 수, 바이트, `CONN_LOST` 문구는 유지. 속도 기대를 디자인 §5에 맞춰 `0.0 MB/s`로 바꾼다. 추가: 초반 1초 `bps==0`이면 `계산 중…`이고 `n분`/`n초`가 아님. 전송 시작 1초 동안 `bps==0`이고 남은 시간이 null. | 위젯 속도 FAIL, ETA PASS |
+| TC-56 A6 | 완료 결과를 A4 위에 올린 뒤 3초, `CONN_LOST` 상태 변경, 뒤로 가기 두 번에도 `가져오기 완료`가 남는다. [완료]을 눌러야 사라진다. | PASS |
+
+`tool/check_saf_parent.py`를 `saf_parent` 단계로 넣었다. `createDir`/`createFile`/`childDocs`가 `getTreeDocumentId`로 부모를 트리 루트로 되돌리지, `asDocumentUri`가 문서 세그먼트가 있는 URI를 그 함수로 다시 짓는지 본다. 자체 검사가 무조건 재작성을 거부한다.
+
+### 10.3 속도 단위
+
+디자인 문서가 표시 형식의 기준이다(설계서 앞부분). 디자인 §5: 용량은 B/KB/MB/GB로 자동 스케일, 속도는 MB/s. 목업도 `38.2 MB/s`다. 설계서는 속도 단위를 다시 정하지 않는다. 기존 TC-56의 `1.0 KB/s`(1024 B/s)는 디자인과 어긋난다. 1024 B/s는 1024² 기준 소수 1자리면 `0.0 MB/s`이다. 기대를 그렇게 바꿨다. 약화가 아니다.
+
+### 10.4 FAIL
+
+| TC | 관찰 | 기대 | 의심 파일 (시그니처) |
+|---|---|---|---|
+| TC-56 | W1과 `TransferProgressView`에 `0.0 MB/s`가 없다. 1024 B/s는 `formatSpeed` 시그니처상 `formatBytes` 스케일이라 `1.0 KB/s`다. | `0.0 MB/s`. `KB/s` 없음. | `packages/fd_core/lib/src/util/units.dart` `formatSpeed` |
+
+%, `1/4 파일`, `1.0 KB/2.0 KB`, `1.5 MB/s`(1.5 MiB/s), `CONN_LOST` 문구는 같은 테스트에서 속도 단위 단언 전에 통과했다. 속도 단언은 낮추지 않았다.
+
+### 10.5 감사
+
+마지막 커밋 이후 바뀐 테스트는 테스트 설계보다 약하지 않다.
+
+- TC-31: 설계의 기존 단언은 그대로 두고, 상대경로 집합 단언을 덧붙였다.
+- TC-52: 설계가 허용하는 주입 타임아웃이다. 기존 상한은 1 s 타임아웃에 4 s였다. 지금은 1.5 s 타임아웃에 3.2 s이고, 소켓 `done`으로 감시를 대신하지 못하게 막았다. Windows 쪽을 덧붙였다.
+- TC-56: 설계의 %, 파일 수, 바이트, 속도, `CONN_LOST` 문구는 남았다. 속도 문자열만 디자인 §5에 맞춰 올렸다.
+
+감시 틱은 1 s로 고정이고 주입 대상이 아니다. 스펙의 +1 s는 그 주기이므로 100 ms로 줄이지 않았다. 줄이면 맞는 구현도 틱 정렬 때문에 떨어진다.
+
+### 10.6 흔들림
+
+`test_all.sh` 1회 뒤 `dart test` 1회(PASS 54), `flutter test` 1회(37 PASS, TC-56 속도만 FAIL). 간헐 실패 없음. 로그: `.l-stack/retest3_dart2.log`, `.l-stack/retest3_flutter2.log`.
+
+### 10.7 검증 이관
+
+| 항목 | 사유 |
+|---|---|
+| SAF 문서 트리에 실제로 쓰기 | Dart 가짜 채널과 `SafPlugin.kt` 정적 검사는 통과. `DocumentsContract` 호출은 기기가 필요하다 |
+| 폰 WiFi를 꺼서 W1 배너가 16 s 안에 보이는지 | 주입 타임아웃의 감시 테스트는 통과. 실제 네트워크 끄김은 기기가 필요하다 |
+
+### 10.1 속도 단위 결정 반영
+
+작성: 2026-11-18 17:48 (KST). 결정 G1. 디자인 §5는 속도를 용량과 같은 자동 단위로 정했다(B/s, KB/s, MB/s, GB/s, 1024 기준, 소수 1자리). 제품 코드는 수정하지 않았고 커밋하지 않았다. 폰은 쓰지 않았다.
+
+10.3의 `0.0 MB/s` 기대는 당시 문구 "속도는 MB/s" 기준이었다. G1 이후 그 기대는 틀린 기대다. 다른 속도 형식 단언은 없었다.
+
+TC-56에서 유지한 것: `%`, `1/4 파일`, `1.0 KB/2.0 KB`, `1.5 MB/s`(1.5 MiB/s), `CONN_LOST` 문구, 초반 `bps==0`의 `계산 중…`(`n분`/`n초` 없음). 측정 전에는 `B/s`도 없다.
+
+맞춘 속도 문자열(`formatSpeed` 동등, W1과 `TransferProgressView` 둘 다):
+
+| 입력 | 기대 |
+|---|---|
+| 512 B/s | `512 B/s`. 그 화면에 `KB/s`·`MB/s`·`GB/s` 없음 |
+| 1024 B/s | `1.0 KB/s`. `0.0 MB/s` 없음 |
+| 5,500,000 B/s | `5.2 MB/s`. `5.2 KB/s` 없음 |
+| 1024³ B/s | `1.0 GB/s` |
+
+`bash tool/test_all.sh` (2026-11-18T17:46:39+09:00 ~ 17:47:47+09:00, 종료 코드 0). 로그: `.l-stack/test_run.log` (이 실행이 이전 실패 로그를 덮었다).
+
+| 단계 | 결과 | 시간 |
+|---|---|---|
+| analyze_fd_core | PASS | 2s |
+| analyze_app | PASS | 7s |
+| dart_test | PASS (54) | 26s |
+| flutter_test | PASS (38) | 11s |
+| build_apk | PASS | 8s |
+| android_activity | PASS | 2s |
+| saf_parent | PASS | 1s |
+| build_windows | PASS | 10s |
+
+이어서 `dart test` 1회(PASS 54), `flutter test` 1회(PASS 38). 간헐 실패 없음. 로그: `.l-stack/retest3_speed_dart.log`, `.l-stack/retest3_speed_flutter.log`.

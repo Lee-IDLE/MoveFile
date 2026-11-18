@@ -39,6 +39,7 @@ stage dart_test bash -c "cd '$ROOT/packages/fd_core' && dart test --reporter=com
 stage flutter_test bash -c "cd '$ROOT/app' && flutter test --reporter=compact"
 stage build_apk bash -c "cd '$ROOT/app' && flutter build apk --debug"
 stage android_activity python "$ROOT/tool/check_android_activity.py"
+stage saf_parent python "$ROOT/tool/check_saf_parent.py"
 stage build_windows bash -c "cd '$ROOT/app' && flutter build windows --debug"
 
 echo "finished $(date -Iseconds) fail=$fail" | tee -a "$LOG"
