@@ -583,6 +583,9 @@ class Receiver {
     final last = _samples.last;
     final millis = last.time.difference(first.time).inMilliseconds;
     if (millis <= 0) return 0;
+    // A sub-second window turns the first chunk into a garbage rate (37 B/s ⇒
+    // 10120분 ETA), so no speed/ETA until 1 s and 1 MiB of samples exist.
+    if (millis < 1000 || _totalReceived < 1024 * 1024) return 0;
     return ((last.bytes - first.bytes) * 1000 / millis).round();
   }
 

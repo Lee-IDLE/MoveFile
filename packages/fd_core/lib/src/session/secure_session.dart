@@ -189,7 +189,7 @@ class SecureSession {
     });
     _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closing || _closed.isCompleted) return;
-      if (DateTime.now().difference(_lastFrameAt) > _watchdogTimeout) {
+      if (DateTime.now().difference(_lastFrameAt) >= _watchdogTimeout) {
         unawaited(_closeWith(1001, FdErrorCode.CONN_LOST));
       }
     });
@@ -351,7 +351,9 @@ class SecureSession {
     _initiated = true;
     _initiatedError = error == null ? null : FdError(error);
     try {
-      await _transport.close(code);
+      // A dead peer blocks the socket close while it drains the send buffer;
+      // cap it so CONN_LOST still lands on the 15 s watchdog (§6.6).
+      await _transport.close(code).timeout(const Duration(milliseconds: 300));
     } catch (_) {}
     _onTransportDone();
   }

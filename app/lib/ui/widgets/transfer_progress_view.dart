@@ -61,7 +61,10 @@ class TransferProgressView extends StatelessWidget {
             [
               if (progress.currentPath != null) progress.currentPath!,
               if (progress.bps > 0) formatSpeed(progress.bps),
-              if (remaining != null) '${formatRemaining(remaining)} 남음',
+              if (remaining != null)
+                '${formatRemaining(remaining)} 남음'
+              else
+                '계산 중…',
             ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

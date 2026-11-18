@@ -45,79 +45,86 @@ class ResultScreen extends StatelessWidget {
         ),
     };
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('결과')),
-      body: Padding(
-        padding: const EdgeInsets.all(AppTokens.s4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const SizedBox(height: AppTokens.s6),
-            Icon(icon, size: 64, color: color),
-            const SizedBox(height: AppTokens.s3),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.headlineSmall?.copyWith(color: color),
-            ),
-            if (result.code != null) ...[
-              const SizedBox(height: AppTokens.s2),
+    // §4.1: A6 stays until [완료] or [다시 시도] is pressed; back must not pop it.
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('결과'),
+          automaticallyImplyLeading: false,
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(AppTokens.s4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: AppTokens.s6),
+              Icon(icon, size: 64, color: color),
+              const SizedBox(height: AppTokens.s3),
               Text(
-                errorText(result.code!),
+                title,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                style: theme.textTheme.headlineSmall?.copyWith(color: color),
               ),
-            ],
-            const SizedBox(height: AppTokens.s6),
-            KeyValueRow(label: '성공', value: formatCount(result.ok)),
-            KeyValueRow(label: '건너뜀', value: formatCount(result.skipped)),
-            KeyValueRow(label: '실패', value: formatCount(result.failed)),
-            KeyValueRow(label: '총 용량', value: formatBytes(result.totalBytes)),
-            KeyValueRow(
-              label: '소요 시간',
-              value: formatRemaining(result.duration),
-            ),
-            if (result.failures.isNotEmpty) ...[
-              const SizedBox(height: AppTokens.s2),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: ExpansionTile(
-                    title: Text('실패 목록 (${result.failures.length})'),
-                    children: [
-                      for (final failure in result.failures)
-                        ListTile(
-                          dense: true,
-                          title: Text(failure.path),
-                          subtitle: Text(errorText(failure.code)),
-                        ),
-                    ],
+              if (result.code != null) ...[
+                const SizedBox(height: AppTokens.s2),
+                Text(
+                  errorText(result.code!),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+              const SizedBox(height: AppTokens.s6),
+              KeyValueRow(label: '성공', value: formatCount(result.ok)),
+              KeyValueRow(label: '건너뜀', value: formatCount(result.skipped)),
+              KeyValueRow(label: '실패', value: formatCount(result.failed)),
+              KeyValueRow(label: '총 용량', value: formatBytes(result.totalBytes)),
+              KeyValueRow(
+                label: '소요 시간',
+                value: formatRemaining(result.duration),
+              ),
+              if (result.failures.isNotEmpty) ...[
+                const SizedBox(height: AppTokens.s2),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: ExpansionTile(
+                      title: Text('실패 목록 (${result.failures.length})'),
+                      children: [
+                        for (final failure in result.failures)
+                          ListTile(
+                            dense: true,
+                            title: Text(failure.path),
+                            subtitle: Text(errorText(failure.code)),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ] else
-              const Spacer(),
-            SafeArea(
-              top: false,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => _retry(context),
-                      child: const Text('다시 시도'),
+              ] else
+                const Spacer(),
+              SafeArea(
+                top: false,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _retry(context),
+                        child: const Text('다시 시도'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: AppTokens.s2),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () => _done(context),
-                      child: const Text('완료'),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () => _done(context),
+                        child: const Text('완료'),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

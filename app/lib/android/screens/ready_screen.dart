@@ -39,6 +39,9 @@ class _ReadyScreenState extends State<ReadyScreen> {
   void _onChanged() {
     if (!mounted || _navigated) return;
     if (widget.controller.state == ConnState.failed) {
+      // A5/A6 may be on top; pushReplacement replaces the top route, so leaving
+      // from here would wipe the result screen (§4.1).
+      if (ModalRoute.of(context)?.isCurrent != true) return;
       _navigated = true;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(

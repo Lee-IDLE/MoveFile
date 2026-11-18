@@ -289,9 +289,16 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         }
     }
 
-    /** Tree URIs must be converted to document URIs for DocumentProvider calls. */
-    private fun asDocumentUri(uri: Uri): Uri =
-        if (DocumentsContract.isTreeUri(uri)) {
+    /**
+     * Tree URIs must be converted to document URIs for DocumentProvider calls.
+     * `isTreeUri` also returns true for tree-based document URIs
+     * (`…/tree/<id>/document/<id>`), so check the segment count instead: only a
+     * bare tree URI has exactly two. Converting a document URI would resolve to
+     * the tree root and flatten every write into it.
+     */
+    private fun asDocumentUri(uri: Uri): Uri {
+        val segments = uri.pathSegments
+        return if (segments.size == 2 && segments[0] == "tree") {
             DocumentsContract.buildDocumentUriUsingTree(
                 uri,
                 DocumentsContract.getTreeDocumentId(uri)
@@ -299,6 +306,7 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         } else {
             uri
         }
+    }
 
     private fun displayName(uri: Uri): String? {
         activity.contentResolver.query(
