@@ -44,7 +44,7 @@ class FdLog {
       'lvl': level.name.toUpperCase(),
       'tag': tag,
       'ev': ev,
-      if (data != null) 'data': _sanitize(data),
+      if (data != null) 'data': _sanitize(data, level),
     });
     final file = File('${directory.path}/fd.log');
     try {
@@ -66,11 +66,18 @@ class FdLog {
     file.renameSync('${file.path}.1');
   }
 
-  static Map<String, Object?> _sanitize(Map<String, Object?> data) {
+  static Map<String, Object?> _sanitize(
+    Map<String, Object?> data,
+    FdLevel level,
+  ) {
     const secretKeys = {'token', 'key', 'priv', 'secret'};
     const idKeys = {'deviceId', 'publicKey', 'peer', 'id'};
+    const pathKeys = {'path', 'p', 'current', 'currentPath', 'root'};
     final result = <String, Object?>{};
     data.forEach((key, value) {
+      if (level != FdLevel.debug && pathKeys.contains(key)) {
+        return;
+      }
       if (secretKeys.contains(key)) {
         result[key] = '***';
       } else if (idKeys.contains(key) && value is String && value.length > 6) {

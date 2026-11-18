@@ -89,12 +89,14 @@ class Receiver {
     required this.conflictPolicy,
     required this.shareInfo,
     this.onProgress,
+    this.progressInterval = const Duration(milliseconds: 500),
   });
 
   final SecureSession session;
   final DestStore destStore;
   final ConflictPolicy conflictPolicy;
   final ShareInfoMsg shareInfo;
+  final Duration progressInterval;
   void Function(TransferProgress progress)? onProgress;
 
   final _Inbox _inbox = _Inbox();
@@ -105,7 +107,8 @@ class Receiver {
 
   StreamSubscription<Message>? _subscription;
   Timer? _timer;
-  DateTime _lastProgressSent = DateTime.now();
+  Timer? _progressTimer;
+  DateTime? _lastProgressSent;
   String? _shareId;
   String? _currentTmp;
   String? _currentPath;
@@ -129,6 +132,10 @@ class Receiver {
     }));
     _samples.add(_Sample(DateTime.now(), 0));
     _timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+    _progressTimer = Timer.periodic(
+      progressInterval,
+      (_) => unawaited(_sendProgress()),
+    );
     try {
       return await _run(stopwatch);
     } on _CancelSignal {
@@ -147,6 +154,7 @@ class Receiver {
     } finally {
       _done = true;
       _timer?.cancel();
+      _progressTimer?.cancel();
       await _subscription?.cancel();
     }
   }
@@ -222,6 +230,8 @@ class Receiver {
         ? _failures.last.code
         : null;
     final result = _result(outcome, stopwatch, code: code);
+    _progressTimer?.cancel();
+    await _flushProgress();
     await _sendEnd(result);
     return result;
   }
@@ -521,23 +531,36 @@ class Receiver {
   void _tick() {
     if (_done) return;
     _samples.add(_Sample(DateTime.now(), _totalReceived));
+    onProgress?.call(_progress());
+  }
+
+  Future<void> _sendProgress() async {
+    if (_done || !_begun) return;
     final progress = _progress();
-    onProgress?.call(progress);
-    final now = DateTime.now();
-    if (now.difference(_lastProgressSent) < const Duration(milliseconds: 500)) {
-      return;
+    try {
+      await session.send(ProgressMsg(
+        doneFiles: _ok + _skipped + _failed,
+        doneBytes: _doneBytes + _currentReceived,
+        skippedFiles: _skipped,
+        failedFiles: _failed,
+        totalFiles: _totalFiles,
+        totalBytes: _totalBytes,
+        current: _currentPath,
+        bps: progress.bps,
+      ));
+      _lastProgressSent = DateTime.now();
+    } catch (_) {}
+  }
+
+  /// Reports the final totals in the same cadence as the periodic messages, so
+  /// the last `progress` always matches the result (§7.4).
+  Future<void> _flushProgress() async {
+    final last = _lastProgressSent;
+    if (last != null) {
+      final wait = progressInterval - DateTime.now().difference(last);
+      if (wait > Duration.zero) await Future<void>.delayed(wait);
     }
-    _lastProgressSent = now;
-    unawaited(session.send(ProgressMsg(
-      doneFiles: _ok + _skipped + _failed,
-      doneBytes: _doneBytes + _currentReceived,
-      skippedFiles: _skipped,
-      failedFiles: _failed,
-      totalFiles: _totalFiles,
-      totalBytes: _totalBytes,
-      current: _currentPath,
-      bps: progress.bps,
-    )).catchError((Object _) {}));
+    await _sendProgress();
   }
 
   TransferProgress _progress() => TransferProgress(

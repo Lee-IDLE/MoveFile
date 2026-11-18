@@ -16,11 +16,13 @@ class ServerController extends ChangeNotifier {
     required this.identity,
     required this.settings,
     required this.trusted,
+    this.hostCandidates = netCandidates,
   });
 
   final Identity identity;
   final WindowsSettingsStore settings;
   final TrustedDeviceStore trusted;
+  final Future<List<String>> Function() hostCandidates;
   final Sender sender = Sender();
 
   ServerState state = ServerState.starting;
@@ -48,6 +50,7 @@ class ServerController extends ChangeNotifier {
   Timer? _hostsTimer;
   Timer? _bannerTimer;
   DateTime? _transferStart;
+  bool _disposed = false;
 
   bool get qrVisible => pairUri != null && !netNoLan && bindError == null;
 
@@ -66,7 +69,7 @@ class ServerController extends ChangeNotifier {
     await trusted.load();
     deviceId = await identity.deviceId();
     publicKey = await identity.publicKey();
-    await _refreshHosts();
+    await refreshHosts();
     await _bind();
     sender.onChanged = () {
       _syncState();
@@ -76,7 +79,7 @@ class ServerController extends ChangeNotifier {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
     _hostsTimer = Timer.periodic(
       const Duration(seconds: 30),
-      (_) => _refreshHosts(),
+      (_) => refreshHosts(),
     );
     final last = settings.lastSharePath;
     if (last != null && Directory(last).existsSync()) {
@@ -257,12 +260,19 @@ class ServerController extends ChangeNotifier {
       lastSeenAt: now,
     ));
 
-    await session.send(AuthOk(
-      deviceId: this.deviceId,
-      deviceName: Platform.localHostname,
-      hosts: hosts,
-      port: port,
-    ));
+    try {
+      await session.send(AuthOk(
+        deviceId: this.deviceId,
+        deviceName: Platform.localHostname,
+        hosts: hosts,
+        port: port,
+      ));
+    } on FdError {
+      // The peer closed while we were authenticating; the session end is
+      // already handled by _onSessionClosed.
+      await session.close();
+      return;
+    }
     sender.emitShareInfo();
     FdLog.info('session', 'auth_ok', {'peer': deviceId, 'mode': message.mode});
     notifyListeners();
@@ -368,8 +378,8 @@ class ServerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _refreshHosts() async {
-    final next = await netCandidates();
+  Future<void> refreshHosts() async {
+    final next = await hostCandidates();
     final changed = next.length != hosts.length ||
         !List.generate(next.length, (i) => next[i] == hosts[i]).every((v) => v);
     hosts = next;
@@ -405,6 +415,7 @@ class ServerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _tick?.cancel();
     _hostsTimer?.cancel();
     _bannerTimer?.cancel();
@@ -412,5 +423,11 @@ class ServerController extends ChangeNotifier {
     _session?.close();
     _http?.close(force: true);
     super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
   }
 }

@@ -19,9 +19,17 @@ Future<ConnectionResult> connectToHost({
   required List<String> hosts,
   required int port,
   required Uint8List serverPublicKey,
+  Future<WebSocket> Function(String url)? openSocket,
+  Duration hostTimeout = const Duration(seconds: 5),
 }) async {
   final phoneIp = await _wifiIp();
-  final (socket, host) = await _connectFirst(hosts, port, phoneIp);
+  final (socket, host) = await _connectFirst(
+    hosts,
+    port,
+    phoneIp,
+    openSocket ?? WebSocket.connect,
+    hostTimeout,
+  );
   try {
     final session = await SecureSession.connect(
       transport: WsTransport(socket),
@@ -58,13 +66,15 @@ Future<(WebSocket, String)> _connectFirst(
   List<String> hosts,
   int port,
   String? phoneIp,
+  Future<WebSocket> Function(String url) openSocket,
+  Duration hostTimeout,
 ) async {
   final completer = Completer<(WebSocket, String)>();
   var failures = 0;
 
   void attempt(String host) {
-    WebSocket.connect('ws://$host:$port/fd')
-        .timeout(const Duration(seconds: 5))
+    openSocket('ws://$host:$port/fd')
+        .timeout(hostTimeout)
         .then((socket) {
       if (completer.isCompleted) {
         unawaited(socket.close());

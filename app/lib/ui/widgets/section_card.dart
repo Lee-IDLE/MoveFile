@@ -22,38 +22,40 @@ class SectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+    return Material(
+      color: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppTokens.radiusContainer),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
       ),
-      padding: const EdgeInsets.all(AppTokens.s4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
-                const SizedBox(width: AppTokens.s2),
+      child: Padding(
+        padding: const EdgeInsets.all(AppTokens.s4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
+                  const SizedBox(width: AppTokens.s2),
+                ],
+                Expanded(
+                  child: Text(title, style: theme.textTheme.titleMedium),
+                ),
+                ?trailing,
               ],
-              Expanded(
-                child: Text(title, style: theme.textTheme.titleMedium),
-              ),
-              ?trailing,
+            ),
+            if (child != null) ...[
+              const SizedBox(height: AppTokens.s3),
+              child!,
             ],
-          ),
-          if (child != null) ...[
-            const SizedBox(height: AppTokens.s3),
-            child!,
+            if (footer != null) ...[
+              const SizedBox(height: AppTokens.s3),
+              footer!,
+            ],
           ],
-          if (footer != null) ...[
-            const SizedBox(height: AppTokens.s3),
-            footer!,
-          ],
-        ],
+        ),
       ),
     );
   }

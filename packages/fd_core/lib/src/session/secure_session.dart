@@ -19,7 +19,13 @@ const int _maxMessageBytes = 1024 * 1024;
 
 /// Handshake + frame encryption + keep-alive (§6).
 class SecureSession {
-  SecureSession._(this._transport, this._identity, this._isClient) {
+  SecureSession._(
+    this._transport,
+    this._identity,
+    this._isClient,
+    this._pingInterval,
+    this._watchdogTimeout,
+  ) {
     // Handshake completers are only awaited on one side; keep the other side's
     // error from surfacing as an unhandled async error.
     _hello.future.ignore();
@@ -37,8 +43,16 @@ class SecureSession {
     required Transport transport,
     required Identity identity,
     required Uint8List serverStaticPub,
+    Duration pingInterval = const Duration(seconds: 5),
+    Duration watchdogTimeout = const Duration(seconds: 15),
   }) async {
-    final session = SecureSession._(transport, identity, true);
+    final session = SecureSession._(
+      transport,
+      identity,
+      true,
+      pingInterval,
+      watchdogTimeout,
+    );
     session._peerStaticPub = serverStaticPub;
     await session._clientHandshake(serverStaticPub);
     return session;
@@ -47,8 +61,16 @@ class SecureSession {
   static Future<SecureSession> accept({
     required Transport transport,
     required Identity identity,
+    Duration pingInterval = const Duration(seconds: 5),
+    Duration watchdogTimeout = const Duration(seconds: 15),
   }) async {
-    final session = SecureSession._(transport, identity, false);
+    final session = SecureSession._(
+      transport,
+      identity,
+      false,
+      pingInterval,
+      watchdogTimeout,
+    );
     await session._serverHandshake();
     return session;
   }
@@ -56,6 +78,8 @@ class SecureSession {
   final Transport _transport;
   final Identity _identity;
   final bool _isClient;
+  final Duration _pingInterval;
+  final Duration _watchdogTimeout;
 
   final StreamController<Message> _messages =
       StreamController<Message>.broadcast();
@@ -159,14 +183,13 @@ class SecureSession {
   void _start() {
     _handshakeDone = true;
     _lastFrameAt = DateTime.now();
-    _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _pingTimer = Timer.periodic(_pingInterval, (_) {
       if (_closing || _closed.isCompleted) return;
       unawaited(send(Ping(ts: DateTime.now().millisecondsSinceEpoch)).catchError((_) {}));
     });
     _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closing || _closed.isCompleted) return;
-      if (DateTime.now().difference(_lastFrameAt) >
-          const Duration(seconds: 15)) {
+      if (DateTime.now().difference(_lastFrameAt) > _watchdogTimeout) {
         unawaited(_closeWith(1001, FdErrorCode.CONN_LOST));
       }
     });

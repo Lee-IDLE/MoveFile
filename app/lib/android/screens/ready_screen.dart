@@ -82,8 +82,6 @@ class _ReadyScreenState extends State<ReadyScreen> {
     final theme = Theme.of(context);
     final secondary = theme.textTheme.bodySmall
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final info = controller.shareInfo;
-    final free = controller.freeBytes;
 
     return PopScope(
       canPop: false,
@@ -104,110 +102,114 @@ class _ReadyScreenState extends State<ReadyScreen> {
         ),
         body: ListenableBuilder(
           listenable: controller,
-          builder: (context, _) => Column(
-            children: [
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.all(AppTokens.s4),
-                  children: [
-                    SectionCard(
-                      title: 'PC 폴더',
-                      icon: Icons.folder,
-                      child: info == null || info.state != ShareState.ready
-                          ? Text('PC에서 보낼 폴더를 선택하세요', style: secondary)
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  info.name ?? '',
-                                  style: theme.textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: AppTokens.s1),
-                                Text(
-                                  '파일 ${formatCount(info.files)}개 · ${formatBytes(info.bytes)}',
-                                  style: secondary,
-                                ),
-                              ],
-                            ),
-                    ),
-                    const SizedBox(height: AppTokens.s4),
-                    SectionCard(
-                      title: '저장 위치',
-                      icon: Icons.folder_open,
-                      trailing: controller.treeUri == null
-                          ? null
-                          : TextButton(
-                              onPressed: controller.pickStorage,
-                              child: const Text('변경'),
-                            ),
-                      child: controller.treeUri == null
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('저장 위치를 선택하세요', style: secondary),
-                                const SizedBox(height: AppTokens.s2),
-                                OutlinedButton(
-                                  onPressed: controller.pickStorage,
-                                  child: const Text('저장 위치 선택'),
-                                ),
-                              ],
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  controller.treeLabel ?? '',
-                                  style: theme.textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: AppTokens.s1),
-                                Text(
-                                  '저장 경로: ${controller.treeLabel ?? ''}/${info?.name ?? ''}',
-                                  style: secondary,
-                                ),
-                                Text(
-                                  '여유 공간 ${free == null ? '-' : formatBytes(free)}',
-                                  style: secondary,
-                                ),
-                              ],
-                            ),
-                    ),
-                    if (info != null &&
-                        free != null &&
-                        info.bytes > 0 &&
-                        free < info.bytes) ...[
-                      const SizedBox(height: AppTokens.s4),
-                      InfoBanner(
-                        kind: BannerKind.warning,
-                        message:
-                            '여유 공간이 부족할 수 있습니다(전체 ${formatBytes(info.bytes)} / 남음 ${formatBytes(free)}). 이미 받은 파일은 건너뜁니다.',
+          builder: (context, _) {
+            final info = controller.shareInfo;
+            final free = controller.freeBytes;
+            return Column(
+              children: [
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(AppTokens.s4),
+                    children: [
+                      SectionCard(
+                        title: 'PC 폴더',
+                        icon: Icons.folder,
+                        child: info == null || info.state != ShareState.ready
+                            ? Text('PC에서 보낼 폴더를 선택하세요', style: secondary)
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    info.name ?? '',
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                  const SizedBox(height: AppTokens.s1),
+                                  Text(
+                                    '파일 ${formatCount(info.files)}개 · ${formatBytes(info.bytes)}',
+                                    style: secondary,
+                                  ),
+                                ],
+                              ),
                       ),
+                      const SizedBox(height: AppTokens.s4),
+                      SectionCard(
+                        title: '저장 위치',
+                        icon: Icons.folder_open,
+                        trailing: controller.treeUri == null
+                            ? null
+                            : TextButton(
+                                onPressed: controller.pickStorage,
+                                child: const Text('변경'),
+                              ),
+                        child: controller.treeUri == null
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('저장 위치를 선택하세요', style: secondary),
+                                  const SizedBox(height: AppTokens.s2),
+                                  OutlinedButton(
+                                    onPressed: controller.pickStorage,
+                                    child: const Text('저장 위치 선택'),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    controller.treeLabel ?? '',
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                  const SizedBox(height: AppTokens.s1),
+                                  Text(
+                                    '저장 경로: ${controller.treeLabel ?? ''}/${info?.name ?? ''}',
+                                    style: secondary,
+                                  ),
+                                  Text(
+                                    '여유 공간 ${free == null ? '-' : formatBytes(free)}',
+                                    style: secondary,
+                                  ),
+                                ],
+                              ),
+                      ),
+                      if (info != null &&
+                          free != null &&
+                          info.bytes > 0 &&
+                          free < info.bytes) ...[
+                        const SizedBox(height: AppTokens.s4),
+                        InfoBanner(
+                          kind: BannerKind.warning,
+                          message:
+                              '여유 공간이 부족할 수 있습니다(전체 ${formatBytes(info.bytes)} / 남음 ${formatBytes(free)}). 이미 받은 파일은 건너뜁니다.',
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(AppTokens.s4),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: AppTokens.minTouchTarget,
-                    child: FilledButton(
-                      onPressed: controller.canImport
-                          ? () => Navigator.of(context).push(
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.s4),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: AppTokens.minTouchTarget,
+                      child: FilledButton(
+                        onPressed: controller.canImport
+                            ? () => Navigator.of(context).push(
                                 MaterialPageRoute<void>(
                                   builder: (_) =>
                                       TransferScreen(controller: controller),
                                 ),
                               )
-                          : null,
-                      child: const Text('가져오기'),
+                            : null,
+                        child: const Text('가져오기'),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            );
+          },
         ),
       ),
     );

@@ -87,9 +87,17 @@ class SafDestStore implements DestStore {
   @override
   Future<DestWriter> openWrite(String rel) async {
     final parent = await _parentUri(rel);
-    final created = await SafChannel.createFile(parent, nameOfRel(rel));
+    final name = nameOfRel(rel);
+    final created = await SafChannel.createFile(parent, name);
     _invalidate(parent);
     final uri = '${created['uri']}';
+    if ('${created['name']}' != name) {
+      // SAF may return a different name (§9.3): drop the doc and fail the file.
+      try {
+        await SafChannel.delete(uri);
+      } catch (_) {}
+      throw const FdError(FdErrorCode.FILE_WRITE_FAILED);
+    }
     final handle = await SafChannel.openWrite(uri);
     return _SafWriter(handle);
   }
@@ -98,9 +106,13 @@ class SafDestStore implements DestStore {
   Future<void> rename(String fromRel, String toRel) async {
     final uri = await _docUri(fromRel);
     if (uri == null) throw const FdError(FdErrorCode.FILE_WRITE_FAILED);
-    await SafChannel.rename(uri, nameOfRel(toRel));
+    final name = nameOfRel(toRel);
+    final renamed = await SafChannel.rename(uri, name);
     final parent = await _parentUri(fromRel);
     _invalidate(parent);
+    if ('${renamed['name']}' != name) {
+      throw const FdError(FdErrorCode.FILE_WRITE_FAILED);
+    }
   }
 
   @override
