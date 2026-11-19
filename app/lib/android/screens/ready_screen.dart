@@ -169,7 +169,7 @@ class _ReadyScreenState extends State<ReadyScreen> {
                                     style: secondary,
                                   ),
                                   Text(
-                                    '여유 공간 ${free == null ? '-' : formatBytes(free)}',
+                                    '여유 공간 ${free == null ? '알 수 없음' : formatBytes(free)}',
                                     style: secondary,
                                   ),
                                 ],

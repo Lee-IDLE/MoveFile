@@ -13,6 +13,14 @@ class ConnectionResult {
   final String host;
 }
 
+/// `ClientController`가 테스트에서 연결 함수를 바꿔 끼울 수 있는 시그니처.
+typedef HostConnector = Future<ConnectionResult> Function({
+  required Identity identity,
+  required List<String> hosts,
+  required int port,
+  required Uint8List serverPublicKey,
+});
+
 /// §7.6 parallel connect and failure classification.
 Future<ConnectionResult> connectToHost({
   required Identity identity,
@@ -73,20 +81,27 @@ Future<(WebSocket, String)> _connectFirst(
   var failures = 0;
 
   void attempt(String host) {
-    openSocket('ws://$host:$port/fd')
-        .timeout(hostTimeout)
-        .then((socket) {
-      if (completer.isCompleted) {
-        unawaited(socket.close());
-      } else {
-        completer.complete((socket, host));
+    unawaited(() async {
+      try {
+        final socket =
+            await openSocket('ws://$host:$port/fd').timeout(hostTimeout);
+        if (completer.isCompleted) {
+          unawaited(socket.close());
+        } else {
+          completer.complete((socket, host));
+        }
+      } catch (error) {
+        // §16.3: 호스트별 실패 원인을 DEBUG 로그로 남긴다.
+        FdLog.debug('net', 'connect_host_fail', {
+          'host': host,
+          'cls': _failureClass(error),
+        });
+        failures++;
+        if (failures == hosts.length && !completer.isCompleted) {
+          completer.completeError(FdError(_failureCode(phoneIp, hosts)));
+        }
       }
-    }).catchError((Object _) {
-      failures++;
-      if (failures == hosts.length && !completer.isCompleted) {
-        completer.completeError(FdError(_failureCode(phoneIp, hosts)));
-      }
-    });
+    }());
   }
 
   if (hosts.isEmpty) {
@@ -102,6 +117,16 @@ FdErrorCode _failureCode(String? phoneIp, List<String> hosts) {
   final sameSubnet = hosts.any((host) => _subnet(host) == subnet);
   if (!sameSubnet) return FdErrorCode.NET_DIFFERENT_NETWORK;
   return FdErrorCode.NET_UNREACHABLE;
+}
+
+String _failureClass(Object error) {
+  if (error is TimeoutException) return 'timeout';
+  if (error is SocketException) {
+    final message =
+        '${error.message} ${error.osError?.message ?? ''}'.toLowerCase();
+    return message.contains('refused') ? 'refused' : 'unreachable';
+  }
+  return 'other';
 }
 
 String _subnet(String ip) => ip.split('.').take(3).join('.');

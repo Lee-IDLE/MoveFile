@@ -18,6 +18,25 @@ class FdLog {
   static File? get logFile =>
       _instance == null ? null : File('${_instance!.directory.path}/fd.log');
 
+  /// Last [max] log lines for the error report (§16.1). Reads `fd.log.1` only
+  /// when `fd.log` alone does not fill the request.
+  static List<String> recentLines({int max = 50}) {
+    final instance = _instance;
+    if (instance == null) return const [];
+    final lines = <String>[];
+    for (final name in const ['fd.log', 'fd.log.1']) {
+      final file = File('${instance.directory.path}/$name');
+      if (!file.existsSync()) continue;
+      try {
+        lines.insertAll(0, file.readAsLinesSync());
+      } catch (_) {
+        continue;
+      }
+      if (lines.length >= max) break;
+    }
+    return lines.length <= max ? lines : lines.sublist(lines.length - max);
+  }
+
   static Future<void> init(Directory logDir, {FdLevel minLevel = FdLevel.info}) async {
     try {
       await logDir.create(recursive: true);

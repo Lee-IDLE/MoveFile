@@ -453,3 +453,131 @@ TC-56에서 유지한 것: `%`, `1/4 파일`, `1.0 KB/2.0 KB`, `1.5 MB/s`(1.5 Mi
 | build_windows | PASS | 10s |
 
 이어서 `dart test` 1회(PASS 54), `flutter test` 1회(PASS 38). 간헐 실패 없음. 로그: `.l-stack/retest3_speed_dart.log`, `.l-stack/retest3_speed_flutter.log`.
+
+## 11. 테스트 4 (1차 보강)
+
+작성: 2026-11-18 22:40 (KST). 설계서 §0.1, §16, 테스트 설계서 §8 TC-80…TC-100, 디자인 E1/A1/A3/A6/A7/W1. 제품 코드는 수정하지 않았고 커밋하지 않았다. 폰은 쓰지 않았다.
+
+### 11.1 단계
+
+`bash tool/test_all.sh` (2026-11-18T22:36:54+09:00 ~ 22:38:16+09:00, 종료 코드 1). 로그: `.l-stack/test_run.log`.
+
+| 단계 | 결과 | 시간 |
+|---|---|---|
+| analyze_fd_core | PASS | 2s |
+| analyze_app | PASS | 6s |
+| dart_test | PASS (54) | 27s |
+| flutter_test | FAIL (59 PASS, TC-04 1 FAIL) | 25s |
+| build_apk | PASS | 8s |
+| android_activity | PASS | 2s |
+| saf_parent | PASS | 0s |
+| error_report_net | PASS | 1s |
+| crash_recorder | PASS | 1s |
+| build_windows | PASS | 10s |
+
+`error_report_net`은 TC-88, `crash_recorder`는 TC-93. 직전 전체 `flutter test`(22:35경)는 60 PASS였다. 이어서 한 번 더 `dart test`(PASS 54), `flutter test`(PASS 60). 로그: `.l-stack/retest4_dart.log`, `.l-stack/retest4_flutter.log`.
+
+### 11.2 새 테스트
+
+| TC | 위치 | 결과 |
+|---|---|---|
+| TC-80…TC-85 | `app/test/tc_error_report_test.dart` | PASS |
+| TC-86, TC-87, TC-92, TC-99, TC-100 | `app/test/tc_phase4_widgets_test.dart` | PASS |
+| TC-88 | `tool/check_error_report_net.py` | PASS |
+| TC-90, TC-91 | `app/test/tc_crash_test.dart` | PASS |
+| TC-93 | `tool/check_crash_recorder.py` | PASS |
+| TC-95…TC-98 | `app/test/tc_resume_test.dart` | PASS |
+| TC-96 15초 상한 | 같은 파일, 약 15초 | PASS |
+
+TC-89, TC-94는 설계서에 없다. flutter 스위트는 38에서 60으로 늘었다. dart 스위트는 54 그대로다.
+
+### 11.3 기존 테스트 변경
+
+"로그 공유"나 여유 공간 `-`를 기대하는 기존 단언은 없었다. TC-30의 `여유 공간 1.5 KB`는 새 스펙과 충돌하지 않아 그대로 두었다. 다른 단언은 낮추지 않았다.
+
+### 11.4 FAIL
+
+| TC | 관찰 | 기대 | 의심 |
+|---|---|---|---|
+| TC-04 (기존, 1회) | 만료 토큰 연결의 `inbox`에 `ErrorMsg`가 없다 | `AUTH_TOKEN_INVALID` | `app/test/tc_server_test.dart`. 같은 시각 여러 서버가 47823대를 잡고 있었다. 제품 시그니처를 단정하지 않는다. 바로 이은 전체 `flutter test`와 그 전 1회는 PASS |
+
+새 TC는 이 실행에서 실패로 남지 않았다. 실패한 단언은 낮추지 않았다.
+
+### 11.5 흔들림
+
+- TC-04: `test_all`의 flutter 단계에서 1회 FAIL, 직전과 직후 전체 스위트에서는 PASS. 간헐이다.
+- TC-95 재시작은 병렬 실행에서 47823을 잠시 못 잡는 일이 있어, 단언은 유지한 채 같은 포트가 빌 때까지 최대 12초 재시도하게 했다. 그 뒤 스위트에서는 PASS.
+- TC-96의 15초 대기는 두 번 다 상한 안에서 끝났다.
+
+### 11.6 검증 이관
+
+| 항목 | 사유 |
+|---|---|
+| 실제 네이티브 크래시 후 재실행 배너 (⑩) | Dart flag/`native_crash.txt`와 위젯 배너는 통과. Kotlin이 프로세스를 죽이는 경로는 기기가 필요하다 |
+| 실기기 재연결 3회×2 (⑪) | 루프백 resume·재시도·4005 교체는 통과. QR 없는 실기기 10초×3은 기기가 필요하다 |
+| W1 실기기 2초 (⑫) | TC-99는 상태 변경 뒤 `pump()` 한 번에 문구가 바뀌는지만 본다. 실기기 지연은 기기가 필요하다 |
+| SAF 실제 여유 공간 (⑬) | 가짜 `fd/saf`의 숫자와 "알 수 없음"은 통과. `StatFs` 실측은 기기가 필요하다 |
+
+## 12. 재테스트 5 (보완 5차 이후)
+
+작성: 2026-11-19 09:35 (KST). 설계서 §16.1·§16.6, 테스트 설계서 §8 TC-86(결정 H2)·TC-101…TC-105, 디자인 E1·W1. 제품 코드는 수정하지 않았고 커밋하지 않았다. 폰은 쓰지 않았다.
+
+### 12.1 단계
+
+`bash tool/test_all.sh`를 두 번 돌렸다. 첫 실행(2026-11-19T09:29:34+09:00, 종료 코드 1)은 테스트 파일의 `unnecessary_import`와 기존 TC-53 타임아웃으로 끊겼다. import를 지운 뒤의 실행이 아래 표다.
+
+`bash tool/test_all.sh` (2026-11-19T09:31:12+09:00 ~ 09:32:31+09:00, 종료 코드 0). 로그: `.l-stack/test_run.log`.
+
+| 단계 | 결과 | 시간 |
+|---|---|---|
+| analyze_fd_core | PASS | 1s |
+| analyze_app | PASS | 6s |
+| dart_test | PASS (54) | 26s |
+| flutter_test | PASS (66) | 23s |
+| build_apk | PASS | 8s |
+| android_activity | PASS | 1s |
+| saf_parent | PASS | 0s |
+| error_report_net | PASS | 1s |
+| crash_recorder | PASS | 1s |
+| single_instance | PASS | 0s |
+| build_windows | PASS | 10s |
+
+`single_instance`는 TC-101, `error_report_net`은 TC-88(H2로 mailto·`url_launcher`도 거절). 이어서 `dart test` 1회(PASS 54), `flutter test` 1회(PASS 66). 로그: `.l-stack/retest5_dart.log`, `.l-stack/retest5_flutter.log`.
+
+### 12.2 새 테스트와 변경
+
+| TC | 위치 | 결과 |
+|---|---|---|
+| TC-86 | `app/test/tc_phase4_widgets_test.dart` | PASS. 주입한 빈 주소에는 "받는 곳"이 없고, 주입한 주소는 선택 가능한 글자로만 보인다. 어느 경우에도 [메일 보내기]가 없다. `supportEmail` 실값은 읽지 않는다 |
+| TC-88 | `tool/check_error_report_net.py` | PASS. E1·보고서·매니페스트·pubspec에 mailto/`launchUrl`/`url_launcher`가 없다 |
+| TC-101 | `tool/check_single_instance.py` (`tool/test_all.sh`의 `single_instance`) | PASS |
+| TC-102 | `app/test/tc_round5_test.dart` | PASS. `hidden`에서 프레임이 꺼진 뒤 폴더·연결·진행률·카운트다운이 `pump()`에 반영되고, `ui_lifecycle` INFO가 남는다 |
+| TC-103 | 같은 파일 | PASS. 네트워크 정보 없음과 WiFi 꺼짐 주입 후에도 시작 직후 A1에 저장된 PC가 보인다. 깨진 파일은 `trusted_load_failed` WARN과 빈 목록. 잘못된 항목은 `trusted_entry_skipped` WARN |
+| TC-104 | 같은 파일 | PASS. 선택 중 세션이 닫혀도 A4가 현재 화면이다. 복귀 후 resume이면 연결됨, 재연결 실패면 A3이 현재 경로이고 "연결됨"은 눌리지 않는다 |
+| TC-105 | 같은 파일 | PASS. 소켓을 닫은 뒤 `pump()` 한 번에 상단 "대기 중", 카드 "전송 실패"와 `CONN_LOST` 문구. 상단에 "연결 끊김"은 없다 |
+
+flutter 스위트는 60에서 66으로 늘었다. dart 스위트는 54 그대로다.
+
+### 12.3 감사
+
+마지막 커밋 이후 테스트에서 단언을 낮춘 곳은 없다. TC-86이 [메일 보내기]와 `supportEmail`가 비어 있음을 기대하던 것을 H2에 맞게 바꿨다. 주소가 있을 때 버튼을 기대하던 단언은 없앴고, 버튼이 없어야 한다는 단언은 빈 주소와 주입 주소 양쪽에 두었다. 다른 TC의 기대값은 그대로다.
+
+### 12.4 FAIL
+
+고친 뒤의 `test_all`과 이어서 돌린 두 스위트에는 남은 FAIL이 없다. 단언은 낮추지 않았다.
+
+### 12.5 흔들림
+
+| TC | 관찰 | 기대 | 의심 |
+|---|---|---|---|
+| TC-53 (기존, 1회) | 09:29 `flutter test`에서 `_wait` 8초 타임아웃 | 소켓을 닫으면 서버가 `listening` | `app/test/tc_server_test.dart`. 같은 시각 TC-102·TC-104·TC-105가 47823대를 같이 잡고 있었다. 제품 시그니처를 단정하지 않는다. 09:31 `test_all`과 그 뒤 전체 `flutter test`는 PASS |
+
+새 TC는 두 전체 스위트에서 흔들리지 않았다. TC-102의 카운트다운은 화면 문자열이 컨트롤러 `tokenRemaining`과 1초 안에서 같은지만 본다. 1초를 넘는 어긋남은 실패다.
+
+### 12.6 검증 이관
+
+| 항목 | 사유 |
+|---|---|
+| 실제 HyperOS에서 SAF 선택 중 소켓 종료와 복귀 재연결 | TC-104는 루프백 소켓을 테스트가 닫는다. OS가 백그라운드 소켓을 죽이는 경로는 기기가 필요하다 |
+| 최소화·복원 후 W1 갱신 | TC-102는 수명 채널로 `hidden`→`resumed`만 넣는다. 실제 창 최소화는 기기가 필요하다 |
+| 두 번째 실행이 기존 창을 앞으로 | TC-101은 `main.cpp`의 이름 있는 뮤텍스·포커스·종료만 본다. 프로세스를 두 번 띄우지는 않았다 |

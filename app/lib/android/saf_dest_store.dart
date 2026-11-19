@@ -17,7 +17,7 @@ class SafDestStore implements DestStore {
   final Set<String> _cleaned = <String>{};
 
   @override
-  Future<int> freeBytes() => SafChannel.freeBytes(treeUri);
+  Future<int> freeBytes() async => await SafChannel.freeBytes(treeUri) ?? 0;
 
   @override
   Future<String> ensureRoot(String rootName) async {

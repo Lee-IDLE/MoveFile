@@ -127,3 +127,46 @@
 |---|---|
 | Windows 창에서 QR, 폴더 선택 창, 진행률, 끊김 배너(①③⑥) | Visual Studio C++ 워크로드 설치 → `flutter run -d windows`, agent-desktop으로 조작 |
 | Android QR 스캔, SAF 선택, 실제 복사, 끊김, 다른 네트워크(②④⑤⑥⑦) | 사용자의 Android 폰을 USB(adb)로 연결 + PC와 같은 WiFi |
+
+## 8. 1차 보강 테스트 (2026-11-18, 설계서 §0.1, §16)
+
+①~⑦의 기존 TC는 모두 회귀로 다시 돌린다.
+
+### ⑧⑨ 오류 보기와 보고서 가림
+
+- **TC-80 (L1)** `buildErrorReport`: 머리(앱 버전·빌드 종류, OS, 기기 모델, 생성 시각), `[최근 오류]`, `[최근 로그 50줄]` 순서. 로그 80줄을 넣으면 마지막 50줄만 들어감. 오류 줄이 없으면 `[최근 오류]` 아래 "없음".
+- **TC-81 (L1)** `[최근 오류]` 선별: ERROR 줄과 `crash`/`native_crash`/`connect_fail`/`auth_fail`/`conn_lost`/`error`/`file_fail` 이벤트만, 최근 10개, 오래된 것이 위. 스택은 두 칸 들여 최대 20줄.
+- **TC-82 (L1)** `redactForReport` IPv4: `192.168.0.10` → `192.168.x.x`, `10.0.0.5` → `10.0.x.x`, `127.0.0.1`·`0.0.0.0` 유지. 버전 문자열 `0.1.0+1`은 바뀌지 않음.
+- **TC-83 (L1)** 이름 가림: `pcNames: ['DESKTOP-EXAMPLE']`이면 모든 등장이 `PC-1`, 두 번째 PC 이름은 `PC-2`, 기기 이름은 `기기-1`. 로그 JSON의 `name`/`deviceName` 값도 가려짐.
+- **TC-84 (L1)** 경로 가림: `C:\Users\me\Pictures\a.jpg`, JSON 이스케이프된 `C:\Users\me\b.png`, `/storage/emulated/0/Download/FD/c.txt`, `content://com.android.externalstorage.documents/tree/primary%3ADownload%2FFD` → 각각 `…/a.jpg`, `…/b.png`, `…/c.txt`, `…/FD`. 원문 경로 조각(`Users\me`, `emulated`, `content://`)이 결과에 없음.
+- **TC-85 (L1)** 보고서 길이 상한 60,000자. 넘으면 로그 앞부분이 잘리고 머리와 `[최근 오류]`는 유지.
+- **TC-86 (L3)** E1 위젯: 앱바 오른쪽 [복사] → 클립보드(모의) 내용이 화면 보고서와 같고 스낵바 "복사했습니다". 안내에 "이메일", "자동으로 전송되지 않습니다" 포함. 주입한 email이 빈 값이면 "받는 곳" 줄이 없고, 값이 있으면 그 주소가 보임. 어느 경우에도 [메일 보내기] 버튼이 없음(결정 H2). 테스트는 실제 `supportEmail` 값에 의존하지 않는다.
+- **TC-87 (L3)** Android A1 메뉴에 "오류 보기"가 있고 "로그 공유"가 없음. A3 실패와 A6 일부 실패/중단에 [오류 보기]. Windows W1 상단에 [오류 보기].
+- **TC-88 (L4)** 정적 검사: `app/lib`에서 E1·보고서 코드가 `HttpClient`, `http`, `WebSocket`, `Socket` 등 네트워크 API를 쓰지 않음. 의존성에 원격 오류 수집 패키지(sentry, firebase_crashlytics 등)가 없음.
+
+### ⑩ 예상하지 못한 오류 기록
+
+- **TC-90 (L1/L3)** `installCrashCapture` 후 `FlutterError.onError`와 `PlatformDispatcher.onError` 호출 → 로그에 `crash` ERROR(kind, type, msg, stack ≤ 4,000자), `last_crash.flag` 생성. 1초 안의 같은 오류 반복은 한 번만 기록.
+- **TC-91 (L1)** `consumePrevious`: `native_crash.txt`가 있으면 `native_crash` 이벤트로 옮기고 파일 삭제, `hadCrashLastRun == true`. flag만 있어도 true, 아무것도 없으면 false. 두 번째 호출은 false.
+- **TC-92 (L3)** `hadCrashLastRun`이면 A1/W1에 "지난번에 앱이 비정상 종료되었습니다" 배너와 [오류 보기]. [닫기] 후 사라짐.
+- **TC-93 (L4)** 정적 검사: `CrashRecorder.kt`가 기본 예외 처리기를 감싸고 원래 처리기를 호출함. `fd/debug` 채널이 `BuildConfig.DEBUG` 조건 안에서만 등록됨. A7 개발자 섹션은 `kDebugMode` 조건 안.
+- 검증 이관: 실제 네이티브 크래시 → 재실행 배너(⑩).
+
+### ⑪⑫⑬ 후속 개선
+
+- **TC-95 (L2)** 루프백 resume: 페어링 후 연결 끊기(`bye`) → resume 성공. 서버를 닫고 같은 신원으로 다시 연 뒤 resume 성공. 서버에 같은 deviceId의 옛 세션이 남아 있어도 resume 성공(옛 세션은 4005).
+- **TC-96 (L1/L2)** resume 재시도: 첫 소켓 시도 실패(주입) → 1초 뒤 재시도 성공. `AUTH_UNKNOWN_DEVICE` 거부는 재시도하지 않고 그 코드로 실패. 전체 15초 상한.
+- **TC-97 (L1)** 오류 코드 보존: 서버 `error SESSION_BUSY`/close 4003 → `SESSION_BUSY`(NET_UNREACHABLE 아님). 로그에 `connect_fail{mode,stage,code}`.
+- **TC-98 (L2)** Windows 서버 로그에 `conn_open`, `hello`, 교체 시 `session_replace` 기록.
+- **TC-99 (L3)** W1: 서버 컨트롤러가 `connected`(기기명)로 바뀐 뒤 `pump()` 한 번 안에 "연결됨: <기기명>", 끊김(`bye`) 뒤 한 번 안에 "대기 중".
+- **TC-100 (L3)** A4: 기억된 저장 위치(권한 유효, freeBytes 주입)로 연결되면 여유 공간 숫자 표시. freeBytes가 실패하면 "알 수 없음"(`-` 아님).
+- 검증 이관: 실기기 재연결 3회×2(⑪), W1 2초(⑫), SAF 실제 여유 공간(⑬).
+
+### 보완 5차 (설계서 §16.6)
+
+- **TC-101 (L4)** 정적 검사: `windows/runner/main.cpp`가 이름 있는 뮤텍스로 단일 실행을 보장하고, 이미 있으면 기존 창을 앞으로 가져온 뒤 종료함.
+- **TC-102 (L3)** W1: 앱 수명 상태를 `hidden` → `resumed`로 바꾼 뒤 컨트롤러 변경(폴더, 상태, 진행률)과 카운트다운이 화면에 반영됨. `ui_lifecycle` 로그 기록.
+- **TC-103 (L3/L1)** Android: 신뢰 호스트 파일이 있으면 시작 직후 A1에 그 PC가 보임(네트워크 정보 없음/WiFi 꺼짐 주입 상태 포함). 깨진 파일 → `trusted_load_failed` WARN, 빈 목록.
+- **TC-104 (L2/L3)** SAF 선택 중 끊김 모의: 저장 위치 선택 진행 중 세션이 닫히면 A4 유지, 선택 완료(앱 복귀) 후 resume 재연결 → 연결됨. 재연결 실패면 A3 실패.
+- **TC-105 (L3)** W1 전송 중 끊김: 상단 "대기 중", 전송 카드 "전송 실패" + `CONN_LOST` 문구.
+- 검증 이관: 실제 HyperOS 소켓 종료와 복귀 재연결, 최소화/복원 후 W1 갱신, 두 번째 실행 시 창 앞으로.

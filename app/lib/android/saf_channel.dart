@@ -77,8 +77,8 @@ class SafChannel {
     await _invoke<void>('delete', docUri);
   }
 
-  static Future<int> freeBytes(String treeUri) async =>
-      await _invoke<int>('freeBytes', treeUri) ?? 0;
+  static Future<int?> freeBytes(String treeUri) async =>
+      await _invoke<int>('freeBytes', treeUri);
 
   static Future<void> openAppSettings() async {
     await _invoke<void>('openAppSettings');

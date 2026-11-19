@@ -1,6 +1,7 @@
 import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../common/screens/error_screen.dart';
 import '../../ui/error_text.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/key_value_row.dart';
@@ -103,6 +104,19 @@ class ResultScreen extends StatelessWidget {
                 ),
               ] else
                 const Spacer(),
+              if (result.outcome == TransferOutcome.partial ||
+                  result.outcome == TransferOutcome.failed)
+                TextButton(
+                  onPressed: () {
+                    controller.dismissCrashBanner();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ErrorScreen(),
+                      ),
+                    );
+                  },
+                  child: const Text('오류 보기'),
+                ),
               SafeArea(
                 top: false,
                 child: Row(

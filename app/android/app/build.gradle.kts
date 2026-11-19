@@ -55,6 +55,11 @@ android {
                 ?: signingConfigs.getByName("debug")
         }
     }
+
+    buildFeatures {
+        // §16.2: fd/debug 채널을 BuildConfig.DEBUG 조건으로만 등록한다.
+        buildConfig = true
+    }
 }
 
 kotlin {

@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'android/android_app.dart';
 import 'android/client_controller.dart';
+import 'common/crash_capture.dart';
 import 'common/identity_store.dart';
 import 'common/json_store.dart';
 import 'common/settings_store.dart';
@@ -21,7 +22,12 @@ Future<void> main() async {
     Directory('${support.path}/logs'),
     minLevel: kDebugMode ? FdLevel.debug : FdLevel.info,
   );
-  FdLog.info('app', 'app_start', {'platform': Platform.operatingSystem});
+  installCrashCapture();
+  await CrashCapture.consumePrevious();
+  FdLog.info('app', 'app_start', {
+    'platform': Platform.operatingSystem,
+    'pid': pid,
+  });
 
   final identity = await loadOrCreateIdentity();
 

@@ -11,12 +11,16 @@ class InfoBanner extends StatelessWidget {
     this.kind = BannerKind.info,
     this.actionLabel,
     this.onAction,
+    this.secondaryLabel,
+    this.onSecondary,
   });
 
   final String message;
   final BannerKind kind;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +67,15 @@ class InfoBanner extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: AppTokens.s2),
               ),
               child: Text(actionLabel!),
+            ),
+          if (secondaryLabel != null)
+            TextButton(
+              onPressed: onSecondary,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: AppTokens.s2),
+              ),
+              child: Text(secondaryLabel!),
             ),
         ],
       ),

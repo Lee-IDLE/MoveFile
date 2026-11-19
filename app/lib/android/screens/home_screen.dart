@@ -1,10 +1,11 @@
 import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:share_plus/share_plus.dart';
 
+import '../../common/screens/error_screen.dart';
 import '../../common/trusted_store.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/empty_state.dart';
+import '../../ui/widgets/info_banner.dart';
 import '../client_controller.dart';
 import 'connecting_screen.dart';
 import 'scan_screen.dart';
@@ -20,7 +21,7 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller.trusted,
+      listenable: Listenable.merge([controller.trusted, controller]),
       builder: (context, _) {
         final hosts = controller.trusted.hosts;
         return Scaffold(
@@ -34,53 +35,77 @@ class HomeScreen extends StatelessWidget {
                         builder: (_) => SettingsScreen(controller: controller),
                       ),
                     ),
-                  'logs' => _shareLogs(context),
+                  'error' => _openError(context),
                   _ => _showInfo(context),
                 },
                 itemBuilder: (context) => const [
                   PopupMenuItem(value: 'settings', child: Text('설정')),
-                  PopupMenuItem(value: 'logs', child: Text('로그 공유')),
+                  PopupMenuItem(value: 'error', child: Text('오류 보기')),
                   PopupMenuItem(value: 'info', child: Text('정보')),
                 ],
               ),
             ],
           ),
-          body: hosts.isEmpty
-              ? Center(
-                  child: EmptyState(
-                    icon: Icons.computer,
-                    title: 'PC와 연결하세요',
-                    description: 'PC에서 FolderDownload를 실행한 뒤 QR을 스캔하세요',
-                    actionLabel: 'QR 스캔',
-                    onAction: () => _scan(context),
+          body: Column(
+            children: [
+              if (controller.crashBannerVisible)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppTokens.s4,
+                    AppTokens.s2,
+                    AppTokens.s4,
+                    0,
                   ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(AppTokens.s4),
-                  itemCount: hosts.length,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(height: AppTokens.s2),
-                  itemBuilder: (context, index) {
-                    final host = hosts[index];
-                    return Card(
-                      margin: EdgeInsets.zero,
-                      child: ListTile(
-                        leading: const Icon(Icons.computer),
-                        title: Text(host.name),
-                        subtitle: Text('마지막 연결 ${_lastSeen(host.lastSeenAt)}'),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => ConnectingScreen(
-                              controller: controller,
-                              host: host,
-                            ),
-                          ),
-                        ),
-                        onLongPress: () => _confirmRevoke(context, host),
-                      ),
-                    );
-                  },
+                  child: InfoBanner(
+                    kind: BannerKind.warning,
+                    message: '지난번에 앱이 비정상 종료되었습니다.',
+                    actionLabel: '오류 보기',
+                    onAction: () => _openError(context),
+                    secondaryLabel: '닫기',
+                    onSecondary: controller.dismissCrashBanner,
+                  ),
                 ),
+              Expanded(
+                child: hosts.isEmpty
+                    ? Center(
+                        child: EmptyState(
+                          icon: Icons.computer,
+                          title: 'PC와 연결하세요',
+                          description: 'PC에서 FolderDownload를 실행한 뒤 QR을 스캔하세요',
+                          actionLabel: 'QR 스캔',
+                          onAction: () => _scan(context),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.all(AppTokens.s4),
+                        itemCount: hosts.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: AppTokens.s2),
+                        itemBuilder: (context, index) {
+                          final host = hosts[index];
+                          return Card(
+                            margin: EdgeInsets.zero,
+                            child: ListTile(
+                              leading: const Icon(Icons.computer),
+                              title: Text(host.name),
+                              subtitle:
+                                  Text('마지막 연결 ${_lastSeen(host.lastSeenAt)}'),
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => ConnectingScreen(
+                                    controller: controller,
+                                    host: host,
+                                  ),
+                                ),
+                              ),
+                              onLongPress: () => _confirmRevoke(context, host),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
           floatingActionButton: hosts.isEmpty
               ? null
               : FloatingActionButton.extended(
@@ -90,6 +115,13 @@ class HomeScreen extends StatelessWidget {
                 ),
         );
       },
+    );
+  }
+
+  void _openError(BuildContext context) {
+    controller.dismissCrashBanner();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const ErrorScreen()),
     );
   }
 
@@ -124,19 +156,6 @@ class HomeScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) await controller.revokeHost(host.deviceId);
-  }
-
-  Future<void> _shareLogs(BuildContext context) async {
-    final file = FdLog.logFile;
-    if (file == null || !file.existsSync()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('로그 파일이 없습니다.')),
-      );
-      return;
-    }
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], subject: 'FolderDownload 로그'),
-    );
   }
 
   void _showInfo(BuildContext context) {

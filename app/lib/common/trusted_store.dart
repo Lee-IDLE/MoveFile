@@ -1,3 +1,4 @@
+import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'json_store.dart';
@@ -20,12 +21,12 @@ class TrustedDevice {
   final String lastSeenAt;
 
   Map<String, Object?> toJson() => {
-        'deviceId': deviceId,
-        'name': name,
-        'publicKey': publicKey,
-        'pairedAt': pairedAt,
-        'lastSeenAt': lastSeenAt,
-      };
+    'deviceId': deviceId,
+    'name': name,
+    'publicKey': publicKey,
+    'pairedAt': pairedAt,
+    'lastSeenAt': lastSeenAt,
+  };
 
   static TrustedDevice? fromJson(Map<String, dynamic> json) {
     final deviceId = json['deviceId'];
@@ -141,14 +142,14 @@ class TrustedHost {
   final String lastSeenAt;
 
   Map<String, Object?> toJson() => {
-        'deviceId': deviceId,
-        'name': name,
-        'publicKey': publicKey,
-        'hosts': hosts,
-        'port': port,
-        'pairedAt': pairedAt,
-        'lastSeenAt': lastSeenAt,
-      };
+    'deviceId': deviceId,
+    'name': name,
+    'publicKey': publicKey,
+    'hosts': hosts,
+    'port': port,
+    'pairedAt': pairedAt,
+    'lastSeenAt': lastSeenAt,
+  };
 
   static TrustedHost? fromJson(Map<String, dynamic> json) {
     final deviceId = json['deviceId'];
@@ -189,11 +190,25 @@ class TrustedHostStore extends ChangeNotifier {
   Future<void> load() async {
     hosts.clear();
     final data = _store.read();
+    if (data == null && _store.file.existsSync()) {
+      // Corrupt or unreadable: A1 would silently show the empty state.
+      FdLog.warn('store', 'trusted_load_failed', {
+        'file': 'trusted_hosts.json',
+      });
+    }
+    var skipped = 0;
     for (final item in (data?['hosts'] as List? ?? const [])) {
       if (item is Map) {
         final host = TrustedHost.fromJson(Map<String, dynamic>.from(item));
-        if (host != null) hosts.add(host);
+        if (host != null) {
+          hosts.add(host);
+          continue;
+        }
       }
+      skipped++;
+    }
+    if (skipped > 0) {
+      FdLog.warn('store', 'trusted_entry_skipped', {'count': skipped});
     }
     _sort();
     notifyListeners();
@@ -231,8 +246,7 @@ class TrustedHostStore extends ChangeNotifier {
     await _save();
   }
 
-  void _sort() =>
-      hosts.sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
+  void _sort() => hosts.sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
 
   Future<void> _save() async {
     await _store.write({

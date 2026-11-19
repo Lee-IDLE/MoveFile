@@ -16,6 +16,19 @@
 | ⑥ | 진행률과 끊김 오류 | 전송 중에 A5와 W1에 진행률(%), 파일 수, 바이트, 속도가 1초 안의 간격으로 갱신된다. 전송 중에 Windows 앱을 종료하거나 네트워크를 끊으면 15초 안에 A6에 `CONN_LOST`의 사용자 문구(§8: "연결이 끊어졌습니다. 같은 WiFi에 있는지 확인한 뒤 다시 연결하세요.")가 표시되고, 임시 파일(`.fdtmp-*`)이 남지 않는다. 휴대폰 쪽을 끊으면(예: 폰 WiFi 끄기) 15초(+1초 허용) 안에 W1에 같은 문구의 배너가 표시된다. 화면에는 오류 코드 이름이 아니라 문구가 보인다 |
 | ⑦ | 다른 네트워크 실패 메시지 | 휴대폰을 다른 네트워크(예: 모바일 데이터만 켬, 또는 다른 WiFi)에 둔 상태에서 연결을 시도하면 약 5초 뒤 A3에 `NET_DIFFERENT_NETWORK` 또는 `NET_NO_WIFI`의 사용자 문구(§8: "PC와 같은 WiFi에 연결되어 있지 않습니다. …" 또는 "휴대폰이 WiFi에 연결되어 있지 않습니다. …")가 표시된다. 화면에는 오류 코드 이름이 아니라 문구가 보인다 |
 
+### 0.1 1차 보강 필수 통과 (2026-11-18, 결정 H1~H7)
+
+①~⑦은 회귀 항목으로 계속 통과해야 한다. 상세 명세는 §16.
+
+| # | 항목 | 통과 조건 |
+|---|---|---|
+| ⑧ | 오류 보기 화면과 복사 | Android 앱바 메뉴(⋮)와 Windows 상단 [오류 보기]로 E1 화면이 열린다. 보고서에 앱 버전, OS, 최근 로그가 보인다. 오른쪽 위 [복사]를 누르면 "복사했습니다"가 뜨고 클립보드 내용이 화면의 보고서와 같다. 안내 문구에 "이메일"과 "자동으로 전송되지 않습니다"가 있다. Android 메뉴에 "로그 공유"가 더 이상 없다 |
+| ⑨ | 보고서 가림 | 연결·전송을 한 번 한 뒤 복사한 보고서에 PC와 폰의 IPv4 전체 주소(예: `192.168.0.10`), PC 이름, 보낸 폴더나 파일의 전체 경로, `content://` URI가 없다. 대신 `192.168.x.x`, `PC-1`, `…/<이름>` 형태로 보인다 |
+| ⑩ | 예상하지 못한 오류 기록 | (debug 빌드) A7의 개발자 항목 [Dart 오류 발생]을 누르면 앱이 계속 동작하고 E1 보고서의 최근 오류에 그 오류(`crash`)가 나타난다. [네이티브 크래시 발생]을 누르면 앱이 종료되고, 다시 실행하면 A1에 "지난번에 앱이 비정상 종료되었습니다" 배너가 뜨며 [오류 보기]의 최근 오류에 `native_crash`와 예외 이름이 보인다. Windows도 [Dart 오류 발생]으로 같은 기록이 확인된다 |
+| ⑪ | 신뢰 기기 재연결 | 한 번 페어링한 뒤 (a) A4에서 뒤로 → 연결 끊기, (b) Windows 앱 종료 후 다시 실행 각각에 대해, A1에서 그 PC를 탭하면 QR 없이 10초 안에 A4 "연결됨"이 된다. 각각 3회 연속 성공 |
+| ⑫ | W1 상태 갱신 | A4가 "연결됨"이 된 뒤 2초 안에 W1 상단이 "연결됨: <기기명>"이 된다(3회 연속). A4에서 연결을 끊으면 2초 안에 "대기 중"으로 돌아간다 |
+| ⑬ | 기억된 저장 위치 여유 공간 | 저장 위치를 고른 뒤 앱을 완전히 종료하고 다시 연결하면, A4의 저장 위치 카드에 같은 위치와 여유 공간 숫자(예: `48.1 GB`)가 2초 안에 보인다. `-`로 남지 않는다 |
+
 ---
 
 ## 1. 기능 목록
@@ -37,6 +50,11 @@
 | F13 | 결과 요약 | `TransferResult` | ⑤ |
 | F14 | 로그 | `fd_core/log/log.dart` | — |
 | F15 | 화면 꺼짐 방지 | `wakelock_plus` | ⑥ |
+| F16 | 오류 보기 화면(E1), 공유용 보고서, 복사, 메일 열기 | `app/lib/common/error_report.dart`, `app/lib/common/screens/error_screen.dart`, `app/lib/common/support_config.dart` | ⑧ ⑨ |
+| F17 | 예상하지 못한 오류 기록, Android 네이티브 크래시 파일 | `app/lib/common/crash_capture.dart`, `CrashRecorder.kt` | ⑩ |
+| F18 | 신뢰 기기 재연결 보강, 연결 단계별 로그 | `connector.dart`, `client_controller.dart`, `server_controller.dart` | ⑪ |
+| F19 | W1 상태 즉시 갱신 | `server_controller.dart`, W1 화면 | ⑫ |
+| F20 | 기억된 저장 위치 여유 공간 | `client_controller.dart`, `SafPlugin.kt` | ⑬ |
 
 ---
 
@@ -145,7 +163,8 @@ FolderDownload/
 | A4 | Android | 연결됨(전송 준비) | 인증 성공 | share_info, 저장 위치, 여유 공간 | A4 |
 | A5 | Android | 전송 중 | [가져오기] | 진행률 | A5 |
 | A6 | Android | 결과 | 전송 종료 | completed/partial/failed/cancelled | A6 |
-| A7 | Android | 설정 | A1/A4 앱바 메뉴 "설정" | 같은 이름 파일 처리: `같은 이름 사본 저장`(기본) / `같은 이름 덮어쓰기` | A7 |
+| A7 | Android | 설정 | A1/A4 앱바 메뉴 "설정" | 같은 이름 파일 처리: `같은 이름 사본 저장`(기본) / `같은 이름 덮어쓰기`. debug 빌드에만 개발자 섹션 | A7 |
+| E1 | 양쪽 | 오류 보기 | Android 앱바 메뉴 "오류 보기", A3 실패·A6 실패/일부 실패의 [오류 보기], 비정상 종료 배너의 [오류 보기]. Windows W1 상단 [오류 보기] | 보고서 생성 중 / 표시 | 디자인 §4 E1 |
 
 ### 4.1 내비게이션과 버튼 동작
 
@@ -184,7 +203,9 @@ W1 버튼 활성 조건:
 
 Windows 방화벽 배너: `settings.firewallBannerDismissed == false`일 때 W1 상단에 InfoBanner(info) "Windows 방화벽 창이 뜨면 '개인 네트워크'를 허용하세요. 휴대폰에서 연결되지 않으면 방화벽 설정을 확인하세요." + [닫기]. [닫기]를 누르면 `true`로 저장한다.
 
-Android 앱바 메뉴(⋮): "설정"(A7, push), "로그 공유", "정보(버전, 이 기기 ID 앞 8자)". A5(전송 중)에서는 설정 메뉴를 숨긴다.
+Android 앱바 메뉴(⋮): "설정"(A7, push), "오류 보기"(E1, push), "정보(버전, 이 기기 ID 앞 8자)". "로그 공유"는 없앴다(결정 H6). A5(전송 중)에서는 설정과 오류 보기 메뉴를 숨긴다.
+
+E1 내비게이션: Android는 push, 뒤로 → 이전 화면. Windows는 `Navigator.push`로 전체 화면 페이지, 앱바 뒤로 → W1. E1을 여는 동안 연결과 전송 상태는 바뀌지 않는다.
 
 ---
 
@@ -709,7 +730,8 @@ abstract class FileSource {
 - `tag`: `app|server|client|session|crypto|scan|transfer|saf|net`.
 - `ev`: snake_case 이벤트명. 필수 이벤트는 `app_start`, `server_listen{port,hosts}`, `qr_rotate`, `conn_open{remote}`, `hello`, `auth_ok{mode}`, `auth_fail{code}`, `share_selected{files,bytes}`(경로는 DEBUG), `transfer_begin{files,bytes}`, `file_fail{i,code}`, `transfer_end{result,ok,skipped,failed,ms}`, `conn_lost{reason}`, `error{code,msg}`.
 - 마스킹: `data`의 키가 `token`, `key`, `priv`, `secret`이면 값을 `"***"`로 바꾼다. 공개키와 deviceId는 앞 4자 + `…` + 뒤 2자만 남긴다. 파일 경로는 DEBUG 레벨에서만 기록한다.
-- UI: Windows W1 상단 [로그] → `explorer.exe <logs 폴더>`. Android 메뉴 "로그 공유" → 최신 로그 파일을 `share_plus`로 공유.
+- UI: Windows W1 상단 [로그] → `explorer.exe <logs 폴더>`. 양쪽 [오류 보기] → E1(§16.1). Android "로그 공유"는 없앴다(결정 H6).
+- 1차 보강 이벤트(§16): `crash{kind,type,msg,stack}`(ERROR), `native_crash{type,msg,stack}`(ERROR), `connect_try{mode,hosts}`, `connect_host_fail{host,cls}`(DEBUG), `connect_fail{mode,stage,code}`(WARN), `session_replace`. 이미 위 필수 이벤트에 있는 `conn_open`과 `hello`도 실제로 기록해야 한다(1차 Windows 로그에 없었음).
 
 ---
 
@@ -813,3 +835,100 @@ DB 엔진은 쓰지 않는다. 모두 `getApplicationSupportDirectory()` 아래 
 |---|---|---|
 | 2차 | `RelayTransport` 추가, Cloudflare Worker + Durable Object(`relay/`), 연결 시 LAN 실패 → 중계 폴백. 방 ID = HKDF(두 기기 정적 공개키를 사전순으로 이어 붙인 값), 입장 시 기기 키로 챌린지를 증명, 중계는 E2E 암호문만 전달 | `SecureSession`, 메시지, `Sender`/`Receiver`, 저장소 |
 | 3차 | Android `SafFileSource`(폴더 또는 파일 선택), Windows `LocalDirDestStore` + 저장 폴더 선택 UI, 방향 협상 메시지 `send_offer` 추가 | 프레임, 암호, 매니페스트/파일 메시지 |
+
+
+---
+
+## 16. 1차 보강: 오류 보고와 후속 개선 (결정 H1~H7)
+
+### 16.1 오류 보기 화면 E1과 보고서
+
+- 진입: §4, §4.1. 화면 배치와 문구는 디자인 §4 E1.
+- 보고서 생성 함수(순수 Dart, Flutter 위젯 의존 없음, 테스트 대상). 위치 `app/lib/common/error_report.dart`:
+  `String buildErrorReport({required ReportEnv env, required List<String> logLines, RedactContext ctx = const RedactContext()})`
+  - `ReportEnv`: `appVersion`(예: `0.1.0+1`), `buildMode`(`debug|release|profile`), `os`(예: `Android 16`, `Windows 10.0.19045`), `deviceModel`(Android만, 예: `Xiaomi 2412DPC0AG`. Windows는 null), `generatedAt`(UTC).
+  - `logLines`: 로그 파일(`fd.log`, 50줄이 안 되면 `fd.log.1`까지)의 마지막 줄들. 앱이 읽어서 넘긴다.
+  - 형식(평문, UTF-8):
+
+```
+FolderDownload 오류 보고
+앱: 0.1.0+1 (release)
+OS: Android 16 · Xiaomi 2412DPC0AG
+생성: 2026-11-18T12:00:00.000Z
+
+[최근 오류]
+2026-11-18T11:58:01.000Z ERROR crash StateError: FD test error
+  #0 ...
+(없으면 "없음")
+
+[최근 로그 50줄]
+{"ts":...}
+...
+```
+
+  - [최근 오류]: 로그 줄 중 `lvl`이 `ERROR`이거나 `ev`가 `crash`, `native_crash`, `connect_fail`, `auth_fail`, `conn_lost`, `error`, `file_fail`인 줄의 최근 10개(오래된 것이 위, 새것이 아래). 각 줄은 `ts lvl ev 요약`이고, 스택이 있으면 다음 줄들에 두 칸 들여 최대 20줄.
+  - [최근 로그 50줄]: 로그 마지막 50줄 원문(JSON Lines). JSON이 아닌 줄도 그대로 넣는다.
+  - 전체 길이 상한 60,000자. 넘으면 [최근 로그]의 앞부분부터 줄인다.
+  - 마지막에 보고서 전체에 `redactForReport`를 한 번 적용한다.
+- 가림 함수 `String redactForReport(String text, {RedactContext ctx = const RedactContext()})` (결정 H4):
+  - IPv4 `a.b.c.d` → `a.b.x.x`. `127.0.0.1`과 `0.0.0.0`은 그대로.
+  - 이름: `RedactContext.pcNames`(Windows의 `Platform.localHostname`, Android 신뢰 호스트 이름들)와 `RedactContext.deviceNames`(Windows 신뢰 기기 이름들, Android 자기 기기 이름)를 받는다. 또한 로그 JSON의 `name`, `deviceName` 키 값도 이름으로 본다. 처음 나온 순서대로 PC 이름은 `PC-1`, `PC-2`…, 기기 이름은 `기기-1`, `기기-2`…로 바꾼다. 같은 이름은 같은 별칭. 대소문자까지 같은 부분만 바꾼다.
+  - 경로: Windows 경로(`C:\…\name`, `\\server\share\…`), POSIX 경로(`/storage/…`, `/sdcard/…`, `/data/…`, `/home/…`, `/Users/…`), `content://…` URI → `…/<마지막 이름>`. URI는 퍼센트 인코딩을 풀고 마지막 `/` 또는 `:` 뒤의 이름만 남긴다. JSON 문자열 안의 이스케이프된 역슬래시(`\\`)도 경로로 처리한다.
+  - 기존 마스킹(`***`, 축약 deviceId)은 그대로 둔다.
+- 복사: 오른쪽 위 [복사] → `Clipboard.setData(ClipboardData(text: report))` → 스낵바 "복사했습니다". 복사 내용은 화면에 보이는 보고서와 같은 문자열이다.
+- 받는 곳: `supportEmail`이 비어 있지 않을 때만 안내 카드에 "받는 곳: <주소>"를 선택 가능한 글자로 보인다. 메일 앱을 여는 버튼이나 mailto 호출은 없다(결정 H2). 사용자는 [복사]한 보고서를 본인 메일로 직접 보낸다.
+- 네트워크: 이 화면과 보고서 생성은 어떤 네트워크 요청도 하지 않는다.
+- 의존성: 이 기능에는 새 패키지가 필요 없다. `url_launcher`와 `AndroidManifest.xml`의 mailto `<queries>`는 다른 곳에서 쓰지 않으면 제거한다. `share_plus`도 쓰지 않으면 제거한다.
+- `app/lib/common/support_config.dart`:
+
+```dart
+/// 오류 보고 이메일. 사용자가 알려 줄 때까지 빈 값(결정 H3).
+const String supportEmail = '';
+```
+
+### 16.2 예상하지 못한 오류 기록
+
+- `main()`에서 로그 초기화 직후 `installCrashCapture()`를 호출한다. 위치 `app/lib/common/crash_capture.dart`.
+  - `FlutterError.onError`: `crash{kind:'flutter',type,msg,stack}` ERROR를 남기고, debug에서는 `FlutterError.presentError`도 호출.
+  - `PlatformDispatcher.instance.onError`: `kind:'platform'`으로 남기고 `true`를 반환.
+  - `stack`은 최대 4,000자. 같은 `type+msg`가 1초 안에 반복되면 한 번만 남긴다.
+  - 두 경우 모두 `logs/last_crash.flag`를 만든다(내용: UTC 시각).
+- Android 네이티브(`CrashRecorder.kt`, `MainActivity.onCreate`에서 한 번 설치):
+  - `Thread.setDefaultUncaughtExceptionHandler`를 감싸서 `<getApplicationSupportDirectory()와 같은 폴더>/logs/native_crash.txt`에 `ts`, 스레드 이름, 예외 클래스, 메시지, 스택(최대 8,000자)을 쓰고 원래 처리기를 호출한다. 파일 쓰기 실패는 무시한다. 실제 폴더(`filesDir` 등)는 구현 시 path_provider 결과와 같은지 확인한다.
+- 다음 실행 시 `CrashCapture.consumePrevious()`(양쪽 공통):
+  - `native_crash.txt`가 있으면 내용을 `native_crash{type,msg,stack}` ERROR 이벤트로 로그에 옮기고 파일을 지운다.
+  - `native_crash.txt` 또는 `last_crash.flag`가 있었으면 `hadCrashLastRun = true`. flag 파일은 지운다.
+  - Android A1과 Windows W1은 `hadCrashLastRun`이면 상단에 InfoBanner(warning) "지난번에 앱이 비정상 종료되었습니다." + [오류 보기] + [닫기]. 닫거나 E1을 열면 이번 실행 동안 숨긴다.
+- 개발자 항목(debug 빌드, `kDebugMode`일 때만): A7 아래 섹션 "개발자" — [Dart 오류 발생](잡지 않는 `Future.error(StateError('FD test error'))`, 앱은 계속 동작) / [네이티브 크래시 발생](MethodChannel `fd/debug`의 `crash` → Kotlin이 메인 스레드에서 `RuntimeException("FD test native crash")`를 던짐). Windows는 W1 상단 [⋯] 메뉴에 debug 빌드에서만 [Dart 오류 발생]. release 빌드에는 이 항목이 보이지 않고, Kotlin 채널도 `BuildConfig.DEBUG`일 때만 등록한다.
+
+### 16.3 신뢰 기기 재연결 보강 (관찰 1)
+
+관찰: 검증 3회차에 신뢰 기기 [다시 시도]가 한 번 `NET_UNREACHABLE`로 실패했고, 같은 상태에서 QR 페어링은 성공했다. Windows 로그에는 그 시도가 남지 않았다(`conn_open`, `hello`를 기록하지 않아 원인을 알 수 없음). 현재 `_connect`는 `FdError`가 아닌 모든 예외와 10초 타임아웃을 `NET_UNREACHABLE`로 바꾼다.
+
+요구 사항:
+1. **원인 진단을 먼저 한다.** 구현 담당은 resume 경로(`connectHost` → `_connect` → `connectToHost` → `SecureSession.connect` → `auth resume` → 서버 판정)를 읽고, 원인 후보와 판단 근거를 `docs/보완_4차.md`에 적는다. 후보 예: 저장된 `hosts`가 오래됨, 서버가 이전 세션을 정리하기 전에 재접속, 예외 변환이 실제 원인(인증 거부, 핸드셰이크 실패, 타임아웃)을 가림.
+2. **단계별 기록**: Android는 `connect_try{mode,hosts}`, 호스트별 실패 `connect_host_fail{host,cls}`(cls: `refused|timeout|unreachable|other`, DEBUG), 최종 실패 `connect_fail{mode,stage,code}`(stage: `socket|handshake|auth|timeout`, WARN). Windows는 `conn_open{remote}`, `hello`, 인증 거부 `auth_fail{code}`(이미 있음), 같은 기기 세션 교체 `session_replace`.
+3. **오류 코드 보존**: 서버가 보낸 `error` 메시지나 close code(§5.2 매핑)가 있으면 그 코드를 쓴다. 소켓 단계에서 모든 후보가 실패한 경우에만 §7.6 판정(`NET_*`)을 쓴다. 그 밖의 핸드셰이크·타임아웃 실패는 사용자 문구는 `NET_UNREACHABLE`로 두되 로그 `stage`로 구분한다.
+4. **resume 재시도**: resume 모드에서 stage가 `socket` 또는 `handshake`로 실패하면 1초 뒤 한 번 자동 재시도한다(화면은 A3 연결 중 유지). 처음 시도부터 전체 15초를 넘지 않는다. 인증 거부(`AUTH_*`, `SESSION_BUSY`)는 재시도하지 않는다.
+5. **hosts 갱신**: `auth_ok` 때 실제로 연결된 IP를 맨 앞에 두고 `auth_ok.hosts`를 이어 최대 4개로 저장한다(현재 규칙 유지 확인).
+6. 서버는 같은 deviceId의 새 resume 인증을 받으면 §6.7대로 옛 세션을 4005로 닫고 교체한다. 옛 세션이 감시 시간(15초) 안이라 남아 있어도 resume이 거부되면 안 된다.
+
+### 16.4 W1 상태 즉시 갱신 (관찰 2)
+
+관찰: 폰은 곧 "연결됨"이었으나 W1 상단 갱신이 한 번 약 40초 늦었다.
+
+요구 사항: 서버 컨트롤러 상태가 바뀌면 바로 `notifyListeners()`가 호출되어 W1이 다시 그려져야 한다. `auth_ok`를 보낸 직후 `connected`와 기기명으로, `bye`/4000/감시 만료 직후 `listening`(또는 배너)으로 바꾼다. 상태 변경이 다른 비동기 작업(예: 폴더 스캔, share_info 전송, 신뢰 목록 저장) 뒤로 밀리지 않아야 한다. 원인 진단을 `docs/보완_4차.md`에 적는다. 위젯 테스트에서 상태 변경 후 `pump()` 한 번 안에 W1 문구가 바뀌어야 한다.
+
+### 16.5 기억된 저장 위치 여유 공간 (관찰 3)
+
+관찰: 기억된 저장 위치로 A4에 들어오면 여유 공간이 `-`였다. 다시 고르면 정상이었다.
+
+요구 사항: 앱 시작 시와 A4 진입(연결 성공) 시, 기억된 `lastTreeUri`의 권한이 유효하면 `refreshFreeSpace()`를 호출하고 값이 오면 `notifyListeners()`로 화면을 갱신한다. `SafChannel.freeBytes`가 실패한다면 원인을 `docs/보완_4차.md`에 적고 Kotlin에서 tree URI → 문서 ID → 볼륨(`primary` 등) → `StatFs` 경로로 계산한다. 그래도 알 수 없을 때만 `-` 대신 "알 수 없음"을 표시한다.
+
+### 16.6 검증 4회차 후속 (보완 5차)
+
+- **Windows 단일 실행**: 이미 실행 중이면 두 번째 실행은 기존 창을 앞으로 가져오고 바로 종료한다(이름 있는 뮤텍스). `app_start` 로그에 `pid`를 넣는다.
+- **W1 다시 그리기**: 창이 가려지거나 최소화되었다가 돌아와도 W1은 현재 상태를 바로 보여 준다. 컨트롤러 변경과 카운트다운마다 화면이 갱신되어야 한다(앱 수명 상태가 `hidden`/`paused`여도 다음 `resumed`에서 즉시 반영). 수명 상태 변화는 `ui_lifecycle{state}` INFO로 기록한다.
+- **Android 신뢰 PC 목록**: 앱 시작 시 `trusted_hosts.json`을 읽어 A1에 표시한다. 네트워크 상태와 무관하다. 읽기 실패는 `trusted_load_failed` WARN, 잘못된 항목은 `trusted_entry_skipped` WARN.
+- **SAF 선택 창 중 연결**: 일부 기기(HyperOS 등)는 백그라운드로 간 앱의 TCP 소켓을 OS가 끊는다. 포그라운드 서비스는 쓰지 않는다(C6). 대신 선택 창이 열려 있는 동안 끊겨도 A4를 유지하고, 앱으로 돌아오면 신뢰 기기 정보로 QR 없이 자동 재연결(resume)한다. 재연결에 실패하면 A3 실패로 간다.
+- **W1 끊김 표시**: 전송 중 끊기면 상단은 §0.1 ⑫대로 "대기 중"으로 돌아가고, 전송 카드는 제목 "전송 실패"와 `CONN_LOST` 문구 배너를 보인다(상단과 다른 연결 상태 문구를 쓰지 않는다).

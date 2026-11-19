@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/error_text.dart';
 import '../../ui/theme.dart';
+import '../../common/screens/error_screen.dart';
 import '../../common/trusted_store.dart';
 import '../../ui/widgets/info_banner.dart';
 import '../client_controller.dart';
@@ -119,6 +120,18 @@ class _ConnectingScreenState extends State<ConnectingScreen> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: AppTokens.s2),
+                    TextButton(
+                      onPressed: () {
+                        controller.dismissCrashBanner();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ErrorScreen(),
+                          ),
+                        );
+                      },
+                      child: const Text('오류 보기'),
                     ),
                   ],
                 ),

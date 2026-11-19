@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:fd_core/fd_core.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../common/screens/error_screen.dart';
 import '../common/trusted_store.dart';
 import '../ui/error_text.dart';
 import '../ui/theme.dart';
@@ -15,13 +20,52 @@ import 'server_controller.dart';
 
 const String kAppVersion = '0.1.0';
 
-class WindowsMainScreen extends StatelessWidget {
+class WindowsMainScreen extends StatefulWidget {
   const WindowsMainScreen({super.key, required this.controller});
 
   final ServerController controller;
 
   @override
+  State<WindowsMainScreen> createState() => _WindowsMainScreenState();
+}
+
+class _WindowsMainScreenState extends State<WindowsMainScreen>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.controller.addListener(_keepFrames);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_keepFrames);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// §16.4: a minimized window puts the framework in `hidden`, which disables
+  /// scheduled frames. The Dart isolate keeps running (timers, server), so W1
+  /// froze on screen while the state moved on. Force a frame per change.
+  void _keepFrames() {
+    final binding = SchedulerBinding.instance;
+    if (!binding.framesEnabled) {
+      binding.scheduleForcedFrame();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    FdLog.info('ui', 'ui_lifecycle', {'state': state.name});
+    if (state == AppLifecycleState.resumed) {
+      SchedulerBinding.instance.scheduleForcedFrame();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) => Scaffold(
@@ -29,6 +73,24 @@ class WindowsMainScreen extends StatelessWidget {
           child: Column(
             children: [
               _TopBar(controller: controller),
+              if (controller.crashBannerVisible)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.s6,
+                    vertical: AppTokens.s2,
+                  ),
+                  child: InfoBanner(
+                    kind: BannerKind.warning,
+                    message: '지난번에 앱이 비정상 종료되었습니다.',
+                    actionLabel: '오류 보기',
+                    onAction: () {
+                      controller.dismissCrashBanner();
+                      _openError(context);
+                    },
+                    secondaryLabel: '닫기',
+                    onSecondary: controller.dismissCrashBanner,
+                  ),
+                ),
               if (controller.firewallBannerVisible)
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -36,8 +98,7 @@ class WindowsMainScreen extends StatelessWidget {
                     vertical: AppTokens.s2,
                   ),
                   child: InfoBanner(
-                    message:
-                        "Windows 방화벽 창이 뜨면 '개인 네트워크'를 허용하세요. 휴대폰에서 연결되지 않으면 방화벽 설정을 확인하세요.",
+                    message: "Windows 방화벽 창이 뜨면 '개인 네트워크'를 허용하세요. 휴대폰에서 연결되지 않으면 방화벽 설정을 확인하세요.",
                     actionLabel: '닫기',
                     onAction: controller.dismissFirewallBanner,
                   ),
@@ -93,6 +154,11 @@ class WindowsMainScreen extends StatelessWidget {
       ),
     );
   }
+
+  void _openError(BuildContext context) {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const ErrorScreen()));
+  }
 }
 
 class _TopBar extends StatelessWidget {
@@ -103,13 +169,15 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Design §3/§5: the top bar names the connection state (⑫: back to
+    // "대기 중" within 2 s of a loss); the card shows the transfer result.
     final (kind, label) = switch (controller.state) {
       ServerState.starting => (StatusKind.idle, '대기 중'),
       ServerState.listening => (StatusKind.idle, '대기 중'),
       ServerState.connected => (
-          StatusKind.connected,
-          '연결됨: ${controller.connectedName ?? ''}',
-        ),
+        StatusKind.connected,
+        '연결됨: ${controller.connectedName ?? ''}',
+      ),
       ServerState.transferring => (StatusKind.connected, '전송 중'),
       ServerState.error => (StatusKind.lost, '오류'),
     };
@@ -123,6 +191,15 @@ class _TopBar extends StatelessWidget {
           const Spacer(),
           StatusLabel(kind: kind, text: label),
           const SizedBox(width: AppTokens.s4),
+          TextButton(
+            onPressed: () {
+              controller.dismissCrashBanner();
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ErrorScreen()),
+              );
+            },
+            child: const Text('오류 보기'),
+          ),
           TextButton.icon(
             onPressed: controller.openLogFolder,
             icon: const Icon(Icons.folder_open, size: 18),
@@ -130,6 +207,10 @@ class _TopBar extends StatelessWidget {
           ),
           PopupMenuButton<String>(
             onSelected: (value) {
+              if (value == 'debug_error') {
+                unawaited(Future<void>.error(StateError('FD test error')));
+                return;
+              }
               if (value == 'info') {
                 showAboutDialog(
                   context: context,
@@ -141,8 +222,13 @@ class _TopBar extends StatelessWidget {
                 );
               }
             },
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'info', child: Text('정보')),
+            itemBuilder: (context) => [
+              const PopupMenuItem(value: 'info', child: Text('정보')),
+              if (kDebugMode)
+                const PopupMenuItem(
+                  value: 'debug_error',
+                  child: Text('Dart 오류 발생'),
+                ),
             ],
           ),
         ],
@@ -159,8 +245,9 @@ class _ConnectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = theme.textTheme.bodySmall
-        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final Widget body;
 
     if (controller.bindError != null) {
@@ -229,8 +316,9 @@ class _TrustedCard extends StatelessWidget {
       child: devices.isEmpty
           ? Text(
               '연결한 기기가 없습니다',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             )
           : Column(
               children: [
@@ -298,8 +386,9 @@ class _FolderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = theme.textTheme.bodySmall
-        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final path = controller.settings.lastSharePath;
     final scan = controller.sender.scan;
     final scanning = controller.sender.state == ShareState.scanning;
@@ -369,8 +458,9 @@ class _TransferCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = theme.textTheme.bodySmall
-        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final tokens = context.tokens;
 
     Widget body;
@@ -384,8 +474,8 @@ class _TransferCard extends StatelessWidget {
       final color = result.outcome == TransferOutcome.completed
           ? tokens.success
           : result.outcome == TransferOutcome.partial
-              ? tokens.warning
-              : theme.colorScheme.error;
+          ? tokens.warning
+          : theme.colorScheme.error;
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -414,10 +504,7 @@ class _TransferCard extends StatelessWidget {
         ],
       );
     } else {
-      body = Text(
-        "휴대폰에서 '가져오기'를 누르면 전송이 시작됩니다",
-        style: secondary,
-      );
+      body = Text("휴대폰에서 '가져오기'를 누르면 전송이 시작됩니다", style: secondary);
     }
 
     return SectionCard(title: '전송', icon: Icons.swap_vert, child: body);

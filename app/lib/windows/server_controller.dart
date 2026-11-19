@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../common/crash_capture.dart';
 import '../common/settings_store.dart';
 import '../common/trusted_store.dart';
 import 'net_candidates.dart';
@@ -59,6 +60,17 @@ class ServerController extends ChangeNotifier {
 
   bool get firewallBannerVisible => !settings.firewallBannerDismissed;
 
+  bool _crashBannerDismissed = false;
+
+  /// §16.2: 지난 실행의 비정상 종료 배너. 닫거나 E1을 열면 이번 실행 동안 숨긴다.
+  bool get crashBannerVisible => hadCrashLastRun && !_crashBannerDismissed;
+
+  void dismissCrashBanner() {
+    if (_crashBannerDismissed) return;
+    _crashBannerDismissed = true;
+    notifyListeners();
+  }
+
   Duration get tokenRemaining {
     final remaining = tokenExpiry.difference(DateTime.now());
     return remaining.isNegative ? Duration.zero : remaining;
@@ -89,7 +101,15 @@ class ServerController extends ChangeNotifier {
   }
 
   Future<void> _bind() async {
-    for (final candidate in const [47823, 47824, 47825, 47826, 47827, 47828, 47829]) {
+    for (final candidate in const [
+      47823,
+      47824,
+      47825,
+      47826,
+      47827,
+      47828,
+      47829,
+    ]) {
       try {
         _http = await HttpServer.bind(InternetAddress.anyIPv4, candidate);
         port = candidate;
@@ -126,11 +146,14 @@ class ServerController extends ChangeNotifier {
     _pending++;
     WebSocket? socket;
     try {
+      final remote = request.connectionInfo?.remoteAddress.address ?? '';
       socket = await WebSocketTransformer.upgrade(request);
+      FdLog.info('server', 'conn_open', {'remote': remote});
       final session = await SecureSession.accept(
         transport: WsTransport(socket),
         identity: identity,
       ).timeout(const Duration(seconds: 10));
+      FdLog.info('session', 'hello', {'v': kProtocolVersion});
       final authTimer = Timer(const Duration(seconds: 10), () {
         if (!identical(_session, session)) session.close(code: 4001);
       });
@@ -216,7 +239,8 @@ class ServerController extends ChangeNotifier {
     if (isPair) {
       final presented = message.token;
       final currentToken = token;
-      final valid = presented != null &&
+      final valid =
+          presented != null &&
           currentToken != null &&
           DateTime.now().isBefore(tokenExpiry) &&
           constantTimeEquals(presented, currentToken);
@@ -236,6 +260,7 @@ class ServerController extends ChangeNotifier {
         _session = session;
         _sessionDeviceId = deviceId;
         unawaited(current.close(code: 4005));
+        FdLog.info('session', 'session_replace', {'peer': deviceId});
       } else {
         await _reject(session, FdErrorCode.SESSION_BUSY, 4003);
         return;
@@ -250,23 +275,30 @@ class ServerController extends ChangeNotifier {
     connectedDeviceId = deviceId;
     state = ServerState.connected;
     sender.bind(session);
+    // §16.4: 화면 상태는 파일 저장·전송 뒤로 밀지 않고 즉시 알린다.
+    FdLog.info('session', 'auth_ok', {'peer': deviceId, 'mode': message.mode});
+    notifyListeners();
 
     final now = trustedNow();
-    await trusted.upsert(TrustedDevice(
-      deviceId: deviceId,
-      name: message.deviceName,
-      publicKey: b64urlEncode(peerPublicKey),
-      pairedAt: now,
-      lastSeenAt: now,
-    ));
+    await trusted.upsert(
+      TrustedDevice(
+        deviceId: deviceId,
+        name: message.deviceName,
+        publicKey: b64urlEncode(peerPublicKey),
+        pairedAt: now,
+        lastSeenAt: now,
+      ),
+    );
 
     try {
-      await session.send(AuthOk(
-        deviceId: this.deviceId,
-        deviceName: Platform.localHostname,
-        hosts: hosts,
-        port: port,
-      ));
+      await session.send(
+        AuthOk(
+          deviceId: this.deviceId,
+          deviceName: Platform.localHostname,
+          hosts: hosts,
+          port: port,
+        ),
+      );
     } on FdError {
       // The peer closed while we were authenticating; the session end is
       // already handled by _onSessionClosed.
@@ -274,8 +306,6 @@ class ServerController extends ChangeNotifier {
       return;
     }
     sender.emitShareInfo();
-    FdLog.info('session', 'auth_ok', {'peer': deviceId, 'mode': message.mode});
-    notifyListeners();
   }
 
   Future<void> _reject(
@@ -309,7 +339,6 @@ class ServerController extends ChangeNotifier {
         failures: const [],
         code: error?.code ?? FdErrorCode.CONN_LOST,
       );
-      lastResultNote = '연결 끊김';
     }
     progress = null;
     connectedName = null;
@@ -380,7 +409,8 @@ class ServerController extends ChangeNotifier {
 
   Future<void> refreshHosts() async {
     final next = await hostCandidates();
-    final changed = next.length != hosts.length ||
+    final changed =
+        next.length != hosts.length ||
         !List.generate(next.length, (i) => next[i] == hosts[i]).every((v) => v);
     hosts = next;
     netNoLan = hosts.isEmpty;

@@ -1,8 +1,11 @@
 package com.folderdownload.app
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.system.Os
@@ -267,25 +270,57 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
     }
 
     private fun freeBytes(treeUri: String): Long {
-        val tree = asDocumentUri(Uri.parse(treeUri))
-        val name = ".fdtmp-space-${Random.nextInt(0, 1 shl 24).toString(16)}"
-        val temp = DocumentsContract.createDocument(
-            activity.contentResolver,
-            tree,
-            "application/octet-stream",
-            name
-        ) ?: return 0L
+        // §16.5: 트리에 임시 문서를 만들 수 없는 provider도 있어 StatFs로 넘어간다.
         try {
-            activity.contentResolver.openFileDescriptor(temp, "w")?.use { descriptor ->
-                val stat = Os.fstatvfs(descriptor.fileDescriptor)
-                return stat.f_bavail * stat.f_frsize
+            val tree = asDocumentUri(Uri.parse(treeUri))
+            val name = ".fdtmp-space-${Random.nextInt(0, 1 shl 24).toString(16)}"
+            val temp = DocumentsContract.createDocument(
+                activity.contentResolver,
+                tree,
+                "application/octet-stream",
+                name
+            )
+            if (temp != null) {
+                try {
+                    activity.contentResolver.openFileDescriptor(temp, "w")?.use { descriptor ->
+                        val stat = Os.fstatvfs(descriptor.fileDescriptor)
+                        val bytes = stat.f_bavail * stat.f_frsize
+                        if (bytes > 0) return bytes
+                    }
+                } finally {
+                    try {
+                        DocumentsContract.deleteDocument(activity.contentResolver, temp)
+                    } catch (_: Exception) {
+                    }
+                }
             }
+        } catch (_: Exception) {
+            // 아래 StatFs 경로로 넘어간다.
+        }
+        return statFsFreeBytes(treeUri)
+    }
+
+    private fun statFsFreeBytes(treeUri: String): Long {
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(Uri.parse(treeUri))
+        } catch (_: Exception) {
             return 0L
-        } finally {
-            try {
-                DocumentsContract.deleteDocument(activity.contentResolver, temp)
-            } catch (_: Exception) {
+        }
+        val volumeId = docId.substringBefore(':')
+        val manager = activity.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            ?: return 0L
+        val volume = manager.storageVolumes.firstOrNull { candidate ->
+            if (volumeId == "primary") {
+                candidate.isPrimary
+            } else {
+                candidate.uuid?.equals(volumeId, ignoreCase = true) == true
             }
+        } ?: return 0L
+        val path = volume.directory?.absolutePath ?: return 0L
+        return try {
+            StatFs(path).availableBytes
+        } catch (_: Exception) {
+            0L
         }
     }
 
