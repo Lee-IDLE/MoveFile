@@ -291,10 +291,24 @@ class Sender {
       // §17.11-2: a hash that finishes after the cancel is discarded.
       if (_cancelled) return;
       await _send(FileHashMsg(i: message.i, sha256: hash));
-    } catch (_) {
+    } catch (e) {
       if (_cancelled) return;
+      _logReadFail(message.i, e);
       await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
     }
+  }
+
+  /// §11: a WARN line must not carry paths or URIs, so the message is masked.
+  void _logReadFail(int id, Object error) {
+    final text = error is FdError ? (error.message ?? '$error') : '$error';
+    FdLog.warn('transfer', 'file_read_fail', {
+      'i': id,
+      'cls': '${error.runtimeType}',
+      'msg': text
+          .replaceAll(RegExp(r'(?:content|file)://\S*'), '…')
+          .replaceAll(RegExp(r'[A-Za-z]:\\\S*'), '…')
+          .replaceAll(RegExp(r'/(?:storage|sdcard|data|home|Users)/\S*'), '…'),
+    });
   }
 
   Future<void> _handleFile(FileReq message) async {
@@ -306,20 +320,25 @@ class Sender {
 
     final entry = _byId[message.i];
     final source = _source;
-    if (entry == null || entry.d || entry.absPath == null || source == null) {
+    if (entry == null || entry.d || source == null) {
       await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
       return;
     }
 
-    try {
-      final length = await File(windowsLongPath(entry.absPath!)).length();
-      if (length != entry.s) {
-        await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_CHANGED));
+    // §7.2: a local file is opened to compare its size. A SAF source has no
+    // local path; its size mismatch is caught after streaming (§17.5).
+    final absPath = entry.absPath;
+    if (absPath != null) {
+      try {
+        final length = await File(windowsLongPath(absPath)).length();
+        if (length != entry.s) {
+          await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_CHANGED));
+          return;
+        }
+      } on FileSystemException {
+        await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
         return;
       }
-    } on FileSystemException {
-      await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
-      return;
     }
     // §5.4: a cancel that landed while the size was checked wins.
     if (_cancelled) return;
@@ -364,6 +383,7 @@ class Sender {
       // §17.11-4: a stalled source read (TimeoutException) and any other
       // source failure become file_error so the receiver moves on.
       if (!_cancelled && !(e is FdError && e.code == FdErrorCode.CONN_LOST)) {
+        _logReadFail(message.i, e);
         try {
           await _send(FileErrorMsg(
             i: message.i,

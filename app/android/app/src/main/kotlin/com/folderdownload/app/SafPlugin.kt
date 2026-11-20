@@ -175,7 +175,10 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                 val value = block()
                 activity.runOnUiThread { result.success(value) }
             } catch (e: Exception) {
-                activity.runOnUiThread { result.error("FILE_READ_FAILED", e.message, null) }
+                // §11: the class name is what the Dart side logs on failure.
+                activity.runOnUiThread {
+                    result.error("FILE_READ_FAILED", "${e.javaClass.simpleName}: ${e.message}", null)
+                }
             }
         }
     }

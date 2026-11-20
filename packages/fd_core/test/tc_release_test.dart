@@ -125,6 +125,53 @@ class _RenamedSource implements FileSource, KindedSource {
   Future<String> sha256(int id) => inner.sha256(id);
 }
 
+/// 실제 SafFilesSource/SafTreeSource와 같은 모양의 소스: 매니페스트 엔트리에
+/// 로컬 경로가 없고 바이트는 openRead(id)로만 읽는다(§17.5, §17.10).
+/// 0바이트 파일도 그대로 스트리밍한다.
+class _SafShapedSource implements FileSource, KindedSource {
+  _SafShapedSource(this.files);
+
+  final List<(String, List<int>)> files;
+
+  @override
+  ShareKind get kind => ShareKind.files;
+
+  @override
+  String get rootName => '';
+
+  @override
+  Future<ScanResult> scan() async {
+    final entries = <ManifestEntry>[];
+    var bytes = 0;
+    for (var i = 0; i < files.length; i++) {
+      final (name, data) = files[i];
+      entries.add(ManifestEntry(i: i + 1, p: name, d: false, s: data.length));
+      bytes += data.length;
+    }
+    return ScanResult(
+      rootName: rootName,
+      entries: entries,
+      files: entries.length,
+      dirs: 0,
+      bytes: bytes,
+      excluded: 0,
+    );
+  }
+
+  @override
+  Stream<Uint8List> openRead(int id) async* {
+    final data = files[id - 1].$2;
+    const chunk = 64 * 1024;
+    for (var offset = 0; offset < data.length; offset += chunk) {
+      final end = offset + chunk < data.length ? offset + chunk : data.length;
+      yield Uint8List.fromList(data.sublist(offset, end));
+    }
+  }
+
+  @override
+  Future<String> sha256(int id) async => 'unused';
+}
+
 ShareInfoMsg _receiverInfo(SendOffer offer) => ShareInfoMsg(
       shareId: offer.shareId,
       name: offer.name,
@@ -559,18 +606,23 @@ void main() {
   });
 
   test('TC-137 reverse kind=files lands directly in the receive base', () async {
-    final src = await _tree('fd_tc137_src_');
     final dst = await _tree('fd_tc137_dst_');
     final rig = await connectReleaseRig();
     addTearDown(() async {
       await rig.close();
-      await _rm(src);
       await _rm(dst);
     });
-    final a = await _write('${src.path}/a.txt', utf8.encode('hello'));
-    final zero = await _write('${src.path}/zero.bin', const []);
-    final sender =
-        await bindReverseSender(rig, LocalFilesSource([a.path, zero.path]));
+    // SAF 소스는 로컬 경로가 없다. absPath를 붙이면 Sender의 early-fail을
+    // 우회하게 되어 실기기에서 재현된 버그(모든 파일 FILE_READ_FAILED)를 놓친다.
+    final sender = await bindReverseSender(
+      rig,
+      _SafShapedSource([
+        ('a.txt', utf8.encode('hello')),
+        ('zero.bin', const []),
+      ]),
+    );
+    expect(sender.scan!.entries.every((e) => e.absPath == null), isTrue,
+        reason: 'SAF 매니페스트에는 로컬 경로가 없다(§17.5)');
     final offer = await publishOffer(rig, sender);
     expect(offer.kind, ShareKind.files);
     expect(offer.name, isNull);
@@ -584,13 +636,11 @@ void main() {
     expect(result.outcome, TransferOutcome.completed,
         reason: '${result.code?.name}');
     expect(result.ok, 2);
+    expect(result.failed, 0);
     expect(File('${dst.path}/a.txt').readAsStringSync(), 'hello');
-    expect(File('${dst.path}/zero.bin').existsSync(), isTrue);
-    expect(
-        Directory('${dst.path}/${src.path.split(Platform.pathSeparator).last}')
-            .existsSync(),
-        isFalse);
-    await _expectSameFiles(src, dst);
+    expect(File('${dst.path}/zero.bin').lengthSync(), 0);
+    expect(_paths(dst).toSet(), {'a.txt', 'zero.bin'},
+        reason: '새 루트 폴더 없이 받는 위치 바로 아래에 저장된다');
   });
 
   test('TC-140 reverse Receiver sends progress every 500 ms', () async {

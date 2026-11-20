@@ -9,6 +9,26 @@ import 'package:folder_download/common/settings_store.dart';
 import 'package:folder_download/common/trusted_store.dart';
 import 'package:folder_download/windows/server_controller.dart';
 
+/// 신뢰 목록 저장은 tmp에 쓴 뒤 rename 한다. 페어링 직후 테스트가 끝나면
+/// _handleAuth의 저장이 아직 진행 중일 수 있어, 임시 디렉터리를 지우기 전에
+/// 진행 중인 write가 끝나기를 기다린다(CI의 PathNotFoundException 방지).
+class _TrackingJsonStore extends JsonStore {
+  _TrackingJsonStore(super.file);
+
+  int _pending = 0;
+  bool get idle => _pending == 0;
+
+  @override
+  Future<void> write(Map<String, Object?> data) async {
+    _pending++;
+    try {
+      await super.write(data);
+    } finally {
+      _pending--;
+    }
+  }
+}
+
 class _Link {
   _Link(this.socket, this.session, this.identity);
 
@@ -31,13 +51,15 @@ Future<void> _wait(bool Function() ready) async {
 void main() {
   late Directory dir;
   late ServerController server;
+  late _TrackingJsonStore trustedJson;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('fd_srv_');
+    trustedJson = _TrackingJsonStore(File('${dir.path}/trusted.json'));
     server = ServerController(
       identity: Identity.generate(),
       settings: WindowsSettingsStore(JsonStore(File('${dir.path}/settings.json'))),
-      trusted: TrustedDeviceStore(JsonStore(File('${dir.path}/trusted.json'))),
+      trusted: TrustedDeviceStore(trustedJson),
     );
     await server.start();
     expect(server.state, ServerState.listening, reason: '${server.bindError}');
@@ -45,6 +67,10 @@ void main() {
 
   tearDown(() async {
     server.dispose();
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!trustedJson.idle && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     if (await dir.exists()) await dir.delete(recursive: true);
     await Future<void>.delayed(const Duration(milliseconds: 50));
   });

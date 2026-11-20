@@ -481,9 +481,6 @@ void main() {
   });
 
   test('TC-135 a stalled cloud read is reported as FILE_READ_FAILED', () async {
-    final dir = await _temp('fd_tc135b_');
-    addTearDown(() => _rm(dir));
-    final real = await _write('${dir.path}/cloud.bin', utf8.encode('hello'));
     final api = _FakeSafApi(
       children: {'tree:root': [_doc('cloud.txt', 'doc:cloud', size: 5)]},
       pendingRead: Completer<Uint8List>(),
@@ -530,7 +527,9 @@ void main() {
     final phoneSession = await accepted.future;
 
     final sender = Sender(announceShareInfo: false, requireOffer: true);
-    await sender.setSource(_WithAbsPathSource(source, real.path));
+    // SAF 소스의 매니페스트에는 로컬 경로가 없다(§17.5). absPath를 붙여
+    // Sender의 조기 실패를 우회하면 이 테스트는 제품 버그를 놓친다.
+    await sender.setSource(source);
     sender.bind(phoneSession);
     sender.openOffer();
     final info = sender.shareInfo;
@@ -763,7 +762,8 @@ void main() {
 
     final sourceFile = await _write('${dir.path}/big.bin', Uint8List(2 * 1024 * 1024));
     final sender = Sender(announceShareInfo: false, requireOffer: true);
-    await sender.setSource(LocalFilesSource([sourceFile.path]));
+    // 느린 소스로 2 MiB가 끊김보다 먼저 끝나지 않게 해 '전송 중 끊김'을 고정한다.
+    await sender.setSource(_SlowReadSource(LocalFilesSource([sourceFile.path])));
     sender.bind(session);
     sender.openOffer();
     final offer = sender.shareInfo;
@@ -775,12 +775,29 @@ void main() {
       bytes: offer.bytes,
     ));
     await _wait(() => server.state == ServerState.transferring, 'transferring');
+
+    // §17.6-4/§17.7: listening으로 전이되는 순간 전송 카드에 이미
+    // "전송 실패" + CONN_LOST가 보여야 한다(결과가 먼저 기록되어야 함).
+    TransferResult? resultAtListening;
+    var listeningSeen = false;
+    server.addListener(() {
+      if (!listeningSeen && server.state == ServerState.listening) {
+        listeningSeen = true;
+        resultAtListening = server.lastResult;
+      }
+    });
     await socket.close();
-    await _wait(() => server.state == ServerState.listening, 'listening',
+    await _wait(() => listeningSeen, 'listening',
         timeout: const Duration(seconds: 20));
+    // §0.2 ⑲의 15초 안에 결과가 기록되는지도 함께 확인한다(결과 누락 방지).
+    await _wait(() => server.lastResult != null, 'lastResult',
+        timeout: const Duration(seconds: 15));
     expect(server.lastResult?.code, FdErrorCode.CONN_LOST);
     expect(_filesUnder(receive).where((p) => p.contains('.fdtmp-')), isEmpty);
-  }, timeout: const Timeout(Duration(seconds: 45)));
+    expect(resultAtListening?.code, FdErrorCode.CONN_LOST,
+        reason: 'listening 전이 시점에 lastResult가 null이면 전송 카드가 '
+            '"전송 실패"+CONN_LOST를 표시할 수 없다(§17.6-4, §17.7)');
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   testWidgets('TC-142 W1 shows CONN_LOST after a reverse disconnect',
       (tester) async {
@@ -1152,40 +1169,30 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 45)));
 }
 
-/// SAF 소스에 실제 임시 파일 경로를 달아 Sender의 조기 실패를 막는 테스트 래퍼.
-class _WithAbsPathSource implements FileSource, KindedSource {
-  _WithAbsPathSource(this.inner, this.absPath);
+/// 첫 청크 전에 지연을 두어 '소켓을 끊는 순간 전송이 진행 중'임을 보장하는 소스.
+/// 타이밍만 늦출 뿐 매니페스트·바이트는 감싼 소스와 동일하다(제품 동작 우회 아님).
+class _SlowReadSource implements FileSource, KindedSource {
+  _SlowReadSource(this.inner);
 
   final FileSource inner;
-  final String absPath;
 
   @override
-  ShareKind get kind => ShareKind.folder;
+  ShareKind get kind => kindOf(inner);
 
   @override
   String get rootName => inner.rootName;
 
   @override
-  Future<ScanResult> scan() async {
-    final result = await inner.scan();
-    return ScanResult(
-      rootName: result.rootName,
-      entries: result.entries
-          .map((e) => ManifestEntry(
-              i: e.i, p: e.p, d: e.d, s: e.s, absPath: absPath))
-          .toList(),
-      files: result.files,
-      dirs: result.dirs,
-      bytes: result.bytes,
-      excluded: result.excluded,
-    );
-  }
-
-  @override
-  Stream<Uint8List> openRead(int id) => inner.openRead(id);
+  Future<ScanResult> scan() => inner.scan();
 
   @override
   Future<String> sha256(int id) => inner.sha256(id);
+
+  @override
+  Stream<Uint8List> openRead(int id) async* {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    yield* inner.openRead(id);
+  }
 }
 
 class _HangingSource implements FileSource, KindedSource {

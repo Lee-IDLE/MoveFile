@@ -18,3 +18,7 @@ windows/flutter/ephemeral/
 .idea/
 *.iml
 .vscode/
+
+# Python
+__pycache__/
+*.pyc

@@ -582,7 +582,10 @@ class ServerController extends ChangeNotifier {
     sender.blocked = false;
     final reverse = _reverseActive;
     final wasTransferring = state == ServerState.transferring;
-    if (wasTransferring && !reverse) {
+    // §17.6-4/§17.7: 끊김 결과를 listening 전이와 같은 알림에 담아야 전송
+    // 카드가 그 순간 이미 "전송 실패" + CONN_LOST를 보인다. 역방향 취소
+    // 중이면 Receiver의 cancelled 결과를 그대로 둔다(§17.6-5).
+    if (wasTransferring && (!reverse || !_cancelRequested)) {
       lastResult = TransferResult(
         outcome: TransferOutcome.failed,
         ok: 0,

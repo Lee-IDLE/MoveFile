@@ -732,3 +732,90 @@ SCRIPT로 확인한 부분(프로토콜 직렬화, 루프백 전체 복사/재�
 | ㉒ 빼낸 USB 드라이브 받는 위치 | 실제 드라이브 제거 필요 |
 
 SCRIPT로 확인한 부분은 이번 재테스트에서도 모두 PASS 했다. 실기기에서만 확인 가능한 항목은 위 표로 이관하고 흉내 내지 않았다.
+
+## 15. 재테스트 2 (보완 2차 이후, 2026-11-20)
+
+구현侧 보완 2차(SAF 소스에 로컬 경로를 요구하던 Sender 조기 검사 제거, Kotlin `runReadIo` 오류 클래스 표기) 반영 후 재테스트다. 기준은 설계서 §0.2 ⑰⑱㉒·§7.2·§17(§17.5, §17.6, §17.7, §17.10~§17.12), 테스트설계서 §9, 디자인 §7이다. 테스트 파일과 이 결과서만 수정했고 제품 코드는 건드리지 않았으며 커밋하지 않았다. 연결된 안드로이드 기기는 사용하지 않았다.
+
+### 15.1 가림 사건과 제거 조치
+
+실기기에서 휴대폰 → PC 전송이 모든 파일에서 "휴대폰에서 파일을 읽을 수 없습니다"(`FILE_READ_FAILED`)로 실패했다. 원인은 `Sender`가 매니페스트 엔트리의 로컬 `absPath`를 요구한 반면 SAF 소스(`SafTreeSource`/`SafFilesSource`)는 §17.5대로 `openRead(id)` 채널에서만 바이트를 읽고 경로가 없다는 점이었다. 이전 라운드는 `app/test/tc_release_test.dart`에 `_WithAbsPathSource`를 두어 SAF 엔트리에 가짜 로컬 경로를 붙임으로써 조기 실패를 우회했고, 제품 버그를 테스트가 가렸다.
+
+| 제거·변경 | 내용 |
+|---|---|
+| `_WithAbsPathSource` 클래스 | 삭제. SAF 엔트리에 `absPath`를 붙이는 래퍼 자체를 없앴다. |
+| TC-135 (app) | `setSource(_WithAbsPathSource(source, real.path))` → `setSource(source)`(SafTreeSource 그대로). 가짜 `cloud.bin`과 그 정리 코드도 제거. 경로 없는 stalled read가 30초 뒤 `FILE_READ_FAILED` + `closeRead`로 떨어지는지 그대로 확인(PASS, 약 30초). |
+| TC-137 (fd_core) | 역방향 kind=files를 `LocalFilesSource` 대신 신규 `_SafShapedSource`로 전환. 엔트리에 `absPath == null`, 바이트는 `openRead(id)`만, 0바이트 `zero.bin` 포함(§17.5/§17.10 모양). `every((e) => e.absPath == null)`, `result.failed == 0`, 저장 파일 집합을 단언하고 PASS. |
+
+### 15.2 감사 결과
+
+`app/test/tc_release_test.dart`, `packages/fd_core/test/tc_release_test.dart`, `packages/fd_core/test/support/release_rig.dart`의 래퍼·스텁·느슨한 단언을 전수 점검했다. 제품을 통과시키려고 규격을 낮춘 항목은 위 2건뿐이었고 나머지는 아래와 같이 판정했다.
+
+| 대상 | 판정 | 조치 |
+|---|---|---|
+| `_WithAbsPathSource` | 제품 실패 은폐 | 제거(§15.1) |
+| TC-137의 `LocalFilesSource` | SAF 경로를 로컬 경로로 대체 | 경로 없는 `_SafShapedSource`(0바이트 포함)로 교체 |
+| `_FakeSafApi` | 합법적 채널 더블 | 유지. `childDocs/queryDoc/openRead/read/closeRead`가 실제 SAF API 계약을 모델. `sha256`이 상수인 곳은 해시 정확성을 단언하지 않는 테스트이며, 취소 중 해시는 `SlowHashSource`로 별도 검증. |
+| `_SlowReadSource`(app, 신규), `SlowReadSource`(rig) | 시간 지연만 | 유지. 매니페스트·바이트는 감싼 소스와 동일. TC-142의 '전송 중 끊김'을 고정한다. |
+| `SlowHashSource`(rig) | 시간 지연만 | 유지. §17.11-2의 1초 취소 단언용. |
+| `_HangingSource`(app) | 느린 스캔 모델 | 유지. TC-139의 "계산 중…" 검증이며 제품 실패를 숨기지 않음. |
+| `_DeclaredSource`/`_RenamedSource`(fd_core) | 공개 API 주입 | 유지. 예약 이름처럼 OS가 만들 수 없는 항목을 §17.10에 따라 주입. `absPath`는 실제 로컬 파일이 있는 항목에만 붙음. |
+| `offerFrom`/`infoOf`(rig) | 미사용 주입 오버라이드 | 유지. 호출자가 없어 판정에 영향 없음. |
+| `MessageLog`/`waitUntil`/`connectReleaseRig`(rig) | 관찰·폴링 헬퍼 | 유지. 실제 루프백 세션을 쓰며 제품 동작을 대체하지 않음. |
+| TC-152 unknown offer kind `skip` | 기존 커버리지 갭 | 유지. `Message`가 sealed여서 공개 API로 알 수 없는 kind 프레임을 보낼 지점이 없음(주석에 근거 명시). 통과를 위한 스텁은 아님. |
+| TC-161 `skip` | 플랫폼 한정 | 유지. Windows ADS 전용, 테스트설계서 §9 TC-161 그대로. |
+
+### 15.3 TC-142 판정: 제품 버그(테스트 실패 유지)
+
+- 관찰: `.l-stack/ci_p2e_failed.log` L147~153. 기대 `CONN_LOST`, 실제 `null`.
+- 측정: 임시 진단 테스트(측정 후 삭제)로 느린 소스 + 소켓 드롭을 3회 실행했다. `state == listening` 최초 알림 시점의 `lastResult`는 매번 `null`이었고 1~2ms 뒤 `CONN_LOST`가 기록됐다(예: `18:13:06.528731` 전이 → `.530731` 결과). 즉 상태 전이가 결과 기록보다 먼저다.
+- 규격: §17.6 Windows 4번은 "run()이 끝나면 `lastResult = 결과` … 상태 `connected`(끊김 시 `listening`)" 순서를 정하고, §17.7 전이 표는 `transferring(phoneToPc)` + `CONN_LOST` → `listening`일 때 전송 카드가 이미 "전송 실패" + `CONN_LOST` 배너여야 한다고 정한다. 결과가 뒤에 오면 그 순간 카드에는 실패가 없다.
+- 판정: (b) 제품 버그. 2 MiB가 끊김보다 먼저 끝난 가능성은 느린 소스로 배제했고, 결과 자체는 15초 안에 `CONN_LOST`로 기록된다. 다만 전이 시점 순서가 규격과 반대이므로 단언을 낮추지 않고 실패를 유지한다.
+- 테스트 변경: `_SlowReadSource`로 '전송 중'을 고정하고, 리스너로 listening 전이 시점의 `lastResult`를 캡처했다. `lastResult != null`까지 기다려 최종 코드와 `.fdtmp-*` 부재도 확인한 뒤 전이 시점 값을 단언한다(타임아웃 45s → 60s는 대기 추가에 따른 것).
+
+### 15.4 TC-53 판정: 테스트 teardown 경쟁(수정)
+
+- 관찰: `.l-stack/ci_p2e_failed.log` L74~105. `Cannot rename .../trusted.json.tmp`, 스택은 `JsonStore.write` → `TrustedDeviceStore._save` → `ServerController._handleAuth`. 저장은 `dispose()`가 아니라 페어링 처리 중 시작된 것이다.
+- 판정: 테스트가 `server.dispose()` 직후 임시 디렉터리를 지워 진행 중이던 atomic rename을 끊은 teardown 경쟁. 제품이 `dispose()` 뒤에도 저장을 남긴다는 증거는 스택에서 보이지 않는다.
+- 수정: `app/test/tc_server_test.dart`에 `_TrackingJsonStore`(`JsonStore.write` 오버라이드, 진행 중 write 수 추적)를 주입하고, tearDown에서 `dispose()` 뒤 진행 중 write가 끝날 때까지(상한 5초) 기다린 후 디렉터리를 삭제한다. 정상에서는 즉시 통과한다.
+- 결과: `flutter test test/tc_server_test.dart` 15개 전부 PASS(TC-53 포함). CI에서 본 rename 예외는 재현되지 않았다.
+
+### 15.5 단계 결과
+
+`bash tool/test_all.sh` (2026-11-20T18:20:26+09:00 ~ 18:23:22+09:00, 종료 코드 1 = TC-142만 실패). 전체 로그 `.l-stack/test_run.log`.
+
+| 단계 | 결과 | 시간/집계 |
+|---|---|---|
+| analyze_fd_core | PASS | 2s |
+| analyze_app | PASS | 6s |
+| dart_test | PASS (87) | 27s |
+| flutter_test | FAIL (98 PASS / 1 FAIL / 1 SKIP) | 55s |
+| flutter_test_no_userprofile | FAIL (98 PASS / 1 FAIL / 1 SKIP) | 57s |
+| build_apk | PASS | 8s |
+| android_activity | PASS | 2s |
+| saf_parent | PASS | 0s |
+| error_report_net | PASS | 0s |
+| crash_recorder | PASS | 1s |
+| single_instance | PASS | 1s |
+| build_windows | PASS | 15s |
+
+요청된 반복 실행(각 2회): `dart test` 87 PASS ×2(`.l-stack/retest2_dart1.log`, `retest2_dart2.log`), `flutter test` 98 PASS / 1 FAIL / 1 SKIP ×2(`retest2_flutter1.log`, `retest2_flutter2.log`), `env -u USERPROFILE flutter test` 98 PASS / 1 FAIL / 1 SKIP ×2(`retest2_flutter_noup1.log`, `retest2_flutter_noup2.log`). 여섯 실행의 유일한 실패는 모두 TC-142였고 다른 TC의 간헐 실패(흔들림)는 없었다. SKIP 1건은 TC-152 unknown offer kind의 기존 사유다.
+
+### 15.6 잔여 FAIL
+
+| 항목 | 관찰 | 기대 | 의심 파일(시그니처 기준) |
+|---|---|---|---|
+| TC-142 (app) | `listening` 전이 시점 `lastResult == null`, 1~2ms 뒤 `CONN_LOST` | 전이 시점에 이미 `CONN_LOST`(§17.6-4, §17.7) | `app/lib/windows/server_controller.dart` — `_onSessionClosed(void)`, `_syncState(void)`, `dispose(void)`, `start/_handleRequest/_handleAuth/_onSessionMessage(Future<void>)` 시그니처만 확인. 상태 전이와 `lastResult` 대입 순서가 규격과 반대. |
+
+### 15.7 제품 코드·기기 취급
+
+제품 소스는 열지 않고 `trail skeleton`/`trail file_api`로 시그니처만 확인했다. `devin_*` 파일은 수정하지 않았다(자체 점검 `packages/fd_core/test/devin_saf_send_test.dart`는 읽기만 하고 그대로 PASS). 커밋 없음, 연결된 기기 조작 없음.
+
+### 15.8 요약 (6줄)
+
+실기기에서 가렸던 SAF absPath 버그를 테스트에서 드러냈다.
+`_WithAbsPathSource`를 삭제하고 TC-135는 SAF 소스 그대로, TC-137은 경로 없는 소스 + 0바이트로 바꿨다.
+전수 감사에서 추가 은폐는 없었고 채널 더블·지연 래퍼·플랫폼 skip은 유지했다.
+TC-142는 상태 전이가 결과보다 먼저인 제품 버그로 판정해 실패를 유지했다.
+TC-53은 teardown 경쟁으로 판정해 저장 완료 대기를 넣어 해결했다.
+dart 87 PASS, flutter 98 PASS / 1 FAIL / 1 SKIP이 2회씩 동일했고 잔여 FAIL은 TC-142뿐이다.
