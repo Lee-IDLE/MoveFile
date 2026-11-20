@@ -581,3 +581,154 @@ flutter 스위트는 60에서 66으로 늘었다. dart 스위트는 54 그대로
 | 실제 HyperOS에서 SAF 선택 중 소켓 종료와 복귀 재연결 | TC-104는 루프백 소켓을 테스트가 닫는다. OS가 백그라운드 소켓을 죽이는 경로는 기기가 필요하다 |
 | 최소화·복원 후 W1 갱신 | TC-102는 수명 채널로 `hidden`→`resumed`만 넣는다. 실제 창 최소화는 기기가 필요하다 |
 | 두 번째 실행이 기존 창을 앞으로 | TC-101은 `main.cpp`의 이름 있는 뮤텍스·포커스·종료만 본다. 프로세스를 두 번 띄우지는 않았다 |
+
+## 13. 출시 확장 테스트 (2026-11-20)
+
+일자: 2026-11-20 · 대상 브랜치: `feat/release-send-both-ways` · 기준: 설계서 §0.2 ⑭~㉒, §17(§17.11·§17.12 포함), 테스트설계서 §9, 디자인 §7.
+
+### 13.1 단계 결과
+
+`bash tool/test_all.sh` (2026-11-20T14:02:05+09:00 ~ 14:12:19+09:00, 종료 코드 1). 로그: `.l-stack/release_test_all2.log`.
+
+| 단계 | 결과 | 시간/집계 |
+|---|---|---|
+| analyze_fd_core | PASS | 2s |
+| analyze_app | PASS | 6s |
+| dart_test | PASS (86) | 28s |
+| flutter_test | FAIL (94 PASS / 1 SKIP / 3 FAIL + 타임아웃 부산물 1) | 90s |
+| flutter_test_no_userprofile (`env -u USERPROFILE`) | FAIL (동일 집계) | 92s |
+| build_apk | PASS | 7s |
+| android_activity | PASS | 2s |
+| saf_parent | FAIL (`missing fun createDir`) | 1s |
+| error_report_net | PASS | 1s |
+| crash_recorder | PASS | 1s |
+| single_instance | PASS | 0s |
+| build_windows | PASS | 11s |
+
+재실행(흔들림 확인): `dart test` PASS 86(`.l-stack/release_dart_rerun.log`), `flutter test` 94 PASS / 1 SKIP / 3 FAIL(`.l-stack/release_flutter_rerun.log`). `flutter test_no_userprofile`도 같은 결과였다. 제품 코드는 수정하지 않았고 커밋하지 않았다.
+
+### 13.2 새 테스트와 TC 대응
+
+| 계층 | 파일 | TC |
+|---|---|---|
+| L1/L2 (dart) | `packages/fd_core/test/tc_release_test.dart`, `packages/fd_core/test/support/release_rig.dart` | TC-110, TC-111, TC-112, TC-114, TC-115, TC-116, TC-130, TC-131, TC-132, TC-133, TC-136, TC-137, TC-140(progress 간격), TC-144, TC-145, TC-146, TC-150, TC-151(Local), TC-160, TC-161, TC-162(fd_core 로그) |
+| L2/L3 (flutter) | `app/test/tc_release_test.dart` | TC-113, TC-117, TC-120, TC-121, TC-122, TC-134, TC-135, TC-138, TC-139, TC-140(컨트롤러 progress), TC-141, TC-142, TC-143, TC-147, TC-151(SAF), TC-152, TC-153, TC-154, TC-155, TC-162(컨트롤러 로그) |
+
+TC-110~TC-162 중 테스트설계서 §9에 정의된 39개를 모두 넣었다(미정의 번호는 구현하지 않음). 이름 겹침은 공개 `numberedName`, Windows 예약 이름은 `validateWindowsRelPath`·`windowsSafeName`, 커스텀 루트는 `BaseRootStore.useBaseAsRoot`, 받는 위치는 `ServerController.defaultReceiveDir` 주입으로 검증했다.
+
+### 13.3 FAIL
+
+| TC | 관찰 | 기대 | 의심 파일(시그니처 기준) |
+|---|---|---|---|
+| TC-135 (끊긴 클라우드 읽기) | `file_start` 후 35초 동안 `file_error`가 오지 않음. 직접 `openRead`는 30초 뒤 `TimeoutException`을 던지고 핸들을 닫음 | 30초 한도 초과 시 `file_error FILE_READ_FAILED`가 송신侧에서 수신侧로 전달되고 `closeRead` 호출 | `app/lib/android/saf_file_source.dart`(`_readTimeout`, `SafTreeSource.openRead`), `packages/fd_core/lib/src/transfer/sender.dart`(`_handleFile`) |
+| TC-139 (A4 수락 대기) | `offerPending=true`에서 [가져오기] 세그먼트를 탭하면 탭이 전환되어 "보내는 중…"이 사라짐 | 수락 대기 중에는 탭 전환 비활성(§17.7, §17.11-1) | `app/lib/android/screens/ready_screen.dart`, `app/lib/android/client_controller.dart` |
+| TC-155 (거절 스낵바) | 서버를 `transferring`으로 두고 [보내기]를 누르면 "보내는 중…"만 남고 `RECV_BUSY` 스낵바가 2초간 나타나지 않음 | A4에 머물며 `RECV_BUSY` 문구 스낵바, "연결됨" 유지 | `app/lib/android/client_controller.dart`(`beginSend`), `app/lib/android/screens/ready_screen.dart` |
+| saf_parent (정적 검사) | `FAIL: missing fun createDir` | `SafPlugin.kt`에 `createDir` 메서드 존재 | `app/android/app/src/main/kotlin/com/folderdownload/app/SafPlugin.kt` |
+
+세 테스트 모두 단언을 낮추지 않고 실패 상태로 남겼다. `saf_parent`의 실패를 '기존 실패'라고 적은 것은 틀렸다. 이 검사는 이 기능 이전에는 통과했고, 원인은 제품 코드가 아니라 checker의 `strip_comments`가 문자열 리터럴 `"*/*"` 안의 `/*`를 블록 주석 시작으로 오해해 뒤의 코드(약 10k자, `fun createDir` 포함)를 삭제한 것이다(§14에서 수정).
+
+### 13.4 건너뛴 TC
+
+| TC | 사유 |
+|---|---|
+| TC-152 (알 수 없는 `kind`) | 테스트 불가: 주입 지점 없음 (`Message`가 sealed라 알 수 없는 `kind` 문자열을 담은 `send_offer` 프레임을 보낼 공개 API가 없음) |
+| TC-161 | Linux에서 `skip: Windows 전용(ADS 미지원 환경)`. Windows에서는 `:Zone.Identifier`/`ZoneId=3`을 확인했고 PASS |
+
+### 13.5 감사 (16b23e4 이후)
+
+테스트 역할이 갱신한 TC-31(`app/test/tc_saf_test.dart`)과 TC-51(`packages/fd_core/test/tc_transfer_test.dart`)은 테스트설계서보다 느슨해지지 않았다. TC-31은 `^\.fdtmp-\d+-[0-9a-f]{6}$`에 맞는 파일만 삭제하고 사용자 파일(` .fdtmp-stale`, `.fdtmp-note.txt`)은 유지하도록 강화됐다(§17.11-11). TC-51은 `doneBytes`만 보던 조건을 `doneBytes == totalBytes && doneFiles == ok+skipped+failed`로 바꿔 최종 progress까지 확인한다(§7.4.4). 다른 테스트 변경은 없고 제품 코드는 건드리지 않았다.
+
+### 13.6 흔들림
+
+- TC-135는 35초 대기라 매 실행 같은 지점에서 실패했다(결정적).
+- `tool/test_all.sh`의 `flutter_test` 단계에서 TC-162가 45초 타임아웃 부산물로 한 번 더 집계됐지만, 단독 재실행에서는 PASS였다. 전체 스위트 부하 시 타이밍 여유가 부족한 것으로 기록한다.
+- 기존에 알려진 TC-13/TC-18의 흔들림은 이번 dart 재실행 2회에서 관찰되지 않았다(86개 모두 PASS). 다만 과거 이력이 있으므로 회귀 시 우선 확인한다.
+
+### 13.7 검증 이관 (⑭~㉒)
+
+| 항목 | 이관 사유 |
+|---|---|
+| ⑭ Windows 파일 열기 창에서 3개 선택 | 파일Picker 창 조작은 Windows GUI 필요 |
+| ⑮ SAF 실제 쓰기(저장 위치 바로 아래, 0바이트·한글) | 실기기 SAF 쓰기 필요(루프백은 `LocalDirDestStore`로 대체) |
+| ⑯ [변경] 폴더 선택 창, [열기] 탐색기 실행 | Windows GUI·탐색기 필요 |
+| ⑰ SAF 트리 선택과 실제文件内容 읽기 | 실기기 SAF 트리 필요 |
+| ⑱ SAF 파일 여러 개 선택 창 | 실기기 SAF 파일picker 필요 |
+| ⑲ 실제 WiFi 차단·앱 종료 시 끊김 문구 | 실기기·네트워크 차단 필요 |
+| ⑳ 실기기 [취소] 확인 버튼 조작 | 실기기 UI 필요 |
+| ㉒ 빼낸 USB 드라이브 받는 위치 | 실제 드라이브 제거 필요 |
+
+SCRIPT로 확인한 부분(프로토콜 직렬화, 루프백 전체 복사/재전송/취소/충돌, 예약 이름, 임시 파일 정리, 위젯 문구와 버튼 활성, 로그 이벤트)은 위 TC로 PASS 했다. 실기기에서만 확인 가능한 항목은 위 표로 이관하고 흉내 내지 않았다.
+
+## 14. 재테스트 1 (보완 1차 이후, 2026-11-20)
+
+구현侧 보완 1차(TC-135: 멈춘 읽기를 `file_error FILE_READ_FAILED`로 전환, TC-139: 수락 대기 중 탭 전환 잠금) 반영 후 재테스트. 기준은 설계서 §0.2 ㉒·§17(§17.6 Android 4, §17.11-4, §17.12), 테스트설계서 §9, 디자인 §7이다. 테스트 파일과 `tool/**`만 수정했고 제품 코드는 건드리지 않았으며 커밋하지 않았다. 연결된 안드로이드 기기는 사용하지 않았다.
+
+### 14.1 단계 결과
+
+`bash tool/test_all.sh` (2026-11-20T16:09:48+09:00 ~ 16:12:59+09:00, 종료 코드 0). 콘솔: `.l-stack/retest1_test_all_console.log`, 전체 로그: `.l-stack/test_run.log`.
+
+| 단계 | 결과 | 시간/집계 |
+|---|---|---|
+| analyze_fd_core | PASS | 3s |
+| analyze_app | PASS | 8s |
+| dart_test | PASS (86) | 32s |
+| flutter_test | PASS (99 PASS / 1 SKIP) | 60s |
+| flutter_test_no_userprofile (`env -u USERPROFILE`) | PASS (99 PASS / 1 SKIP) | 61s |
+| build_apk | PASS | 10s |
+| android_activity | PASS | 2s |
+| saf_parent | PASS | 1s |
+| error_report_net | PASS | 1s |
+| crash_recorder | PASS | 0s |
+| single_instance | PASS | 1s |
+| build_windows | PASS | 12s |
+
+대상 재실행: 수정 전 TC-135(2건)·TC-139(1건)는 이미 PASS(보완 반영 확인), TC-155는 수정 전 FAIL → 수정 후 PASS였다(`.l-stack/retest1_targeted_before.log`, `.l-stack/retest1_tc155_after.log`).
+
+### 14.2 테스트 변경과 이유
+
+| 대상 | 변경 | 이유 |
+|---|---|---|
+| `app/test/tc_release_test.dart` TC-155 | 대기 루프를 `pump` 전용 20×100ms에서 `pump` ↔ `tester.runAsync(20ms)` 번갈아 50회로 교체. A4 보내기 탭 요약("선택한 파일 1개")과 스피너 부재("보내는 중…" 없음) 단언을 추가. 거절된 offer 뒤의 `client.disconnect()` 정리를 제거(서버 `dispose()`로 세션 종료는 유지). | `testWidgets`의 fake async에서 `pump`만으로는 실제 루프백 소켓 I/O가 진전하지 않아 `send_offer`에 대한 `RECV_BUSY` 회신을 관찰할 수 없었다. `runAsync`로 실제 이벤트 루프를 번갈아 돌리게 했다. 추가 단언은 테스트설계서 §9 TC-155의 "A4·'연결됨' 유지"를 그대로 확인한다. `client.disconnect()`는 fake async에서 bye 응답을 기다리며 행(hang)해 30초 테스트 타임아웃 부산물을 만들었다(시그니처 확인: `Future<void> disconnect()`, `void dispose()`). |
+| `tool/check_saf_parent.py` | `strip_comments`를 문자열·문자·raw 문자열을 보존하는 문자 단위 스캐너로 교체. `"*/*"` 리터럴 회귀 self-test 추가. | 기존 정규식이 `"*/*"`의 `/*`를 블록 주석 시작으로 오해해 뒤의 코드(약 10k자, `fun createDir` 포함)를 삭제하고 `FAIL: missing fun createDir`를 냈다. 기존 검사(`createDir`/`createFile`/`childDocs`의 `parentDocUri` 사용, `getTreeDocumentId` 금지, `asDocumentUri` 분기)는 그대로 유지했고, 블록 주석 자리에 개행을 남겨 검사가 느슨해지지 않게 했다. 이전 구현으로 되돌리면 새 self-test가 `FAIL: self-test: "*/*" literal was stripped as a comment`로 거부한다(검증 완료). |
+
+### 14.3 TC-155 판정: 제품이 아니라 테스트의 대기 방식이 잘못
+
+결론: 제품 코드는 변경하지 않았다. 근거:
+
+- 규격(§17.6 Android 4, §0.2 ㉒): `RECV_BUSY` 수신 시 `closeOffer()` → 상태 `connected`, A4 유지, 스낵바를 3초 이내에 표시. 제품 흐름 자체는 같은 코드로 검증된다.
+- 대조 실험: `app/test/devin_tc155_test.dart`는 동일한 단언(스낵바 문구, "연결됨", `connected`, `offerPending false`)을 `pump`↔`runAsync`로 번갈아 기다려 PASS(약 1초). 제품 코드는 동일하다.
+- 관찰: 수정 전 20회 `pump(100ms)` 뒤 스낵바 finder는 0개로 실패했고, 수정 후 첫 반복에서 finder 1개가 되어 모든 단언이 통과했다(`.l-stack/retest1_tc155_after.log`).
+- `DateTime.now()`도 fake 시계라 `pump(0)`으로 전진하지 않아 시간 기반 마감은 무한 루프가 된다. 반복 횟수(50×20ms = 1초)로 상한을 두어 §0.2 ㉒의 3초 안을 지킨다.
+
+### 14.4 잔여 FAIL
+
+없다. §13.3의 4건은 모두 해소됐다. TC-135·TC-139는 구현 보완으로, TC-155는 §14.2의 테스트 수정으로, `saf_parent`는 checker 수정으로 PASS했다. §13에 `saf_parent`를 "기존 실패"로 적은 문장은 §13에서 정정했다. 미실행 항목은 FAIL이 아니라 TC-161(Windows 전용 ADS, SKIP)과 TC-152(주입 지점 없음, §13.4)뿐이다.
+
+| 항목 | 관찰 | 기대 | 의심 파일(시그니처 기준) |
+|---|---|---|---|
+| 잔여 FAIL | 없음(전체 스테이지 종료 코드 0) | — | — |
+
+### 14.5 흔들림
+
+`test_all.sh` 이후 `dart test`, `flutter test`, `env -u USERPROFILE flutter test`를 한 번 더 실행했다(`.l-stack/retest1_flakiness.log`): 각각 86 PASS, 99 PASS / 1 SKIP, 99 PASS / 1 SKIP, 세 실행 모두 종료 코드 0. §13.6에 기록한 TC-135의 35초 대기 실패와 TC-162 타임아웃 부산물은 재현되지 않았다. 과거에 기록된 TC-13/TC-18 흔들림도 관찰되지 않았다.
+
+### 14.6 감사
+
+이번 라운드에서 바꾼 테스트는 `app/test/tc_release_test.dart`의 TC-155 하나다. 테스트설계서 §9 TC-155("A4 거절 시 스낵바 문구가 보이고 A4·'연결됨' 유지")보다 단언이 적어지지 않았다. 스낵바는 §8 `RECV_BUSY` 문구(`errorText(FdErrorCode.RECV_BUSY)`), A4 보내기 탭 요약과 버튼 원복, "연결됨", `ConnState.connected`, `offerPending == false`를 모두 확인한다. 대기 상한 1초는 §0.2 ㉒의 3초보다 엄격하다. 제품 코드 변경·커밋·실기기 조작은 없었다.
+
+### 14.7 검증 이관 (⑭~㉒)
+
+이전 라운드(§13.7)와 동일하며 이번 수정으로 이관 범위는 바뀌지 않았다.
+
+| 항목 | 이관 사유 |
+|---|---|
+| ⑭ Windows 파일 열기 창에서 3개 선택 | 파일Picker 창 조작은 Windows GUI 필요 |
+| ⑮ SAF 실제 쓰기(저장 위치 바로 아래, 0바이트·한글) | 실기기 SAF 쓰기 필요(루프백은 `LocalDirDestStore`로 대체) |
+| ⑯ [변경] 폴더 선택 창, [열기] 탐색기 실행 | Windows GUI·탐색기 필요 |
+| ⑰ SAF 트리 선택과 실제 파일 내용 읽기 | 실기기 SAF 트리 필요 |
+| ⑱ SAF 파일 여러 개 선택 창 | 실기기 SAF 파일picker 필요 |
+| ⑲ 실제 WiFi 차단·앱 종료 시 끊김 문구 | 실기기·네트워크 차단 필요 |
+| ⑳ 실기기 [취소] 확인 버튼 조작 | 실기기 UI 필요 |
+| ㉒ 빼낸 USB 드라이브 받는 위치 | 실제 드라이브 제거 필요 |
+
+SCRIPT로 확인한 부분은 이번 재테스트에서도 모두 PASS 했다. 실기기에서만 확인 가능한 항목은 위 표로 이관하고 흉내 내지 않았다.

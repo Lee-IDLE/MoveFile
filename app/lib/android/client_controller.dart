@@ -711,11 +711,14 @@ class ClientController extends ChangeNotifier {
       return error.code;
     }
 
+    final timedOut = Completer<void>();
+    final offerTimer = Timer(offerTimeout, timedOut.complete);
     final winner = await Future.any<Object?>([
       accepted.future,
       rejected.future,
-      Future<Object?>.delayed(offerTimeout, () => null),
+      timedOut.future.then((_) => null),
     ]);
+    offerTimer.cancel();
     _resetOffer();
     offerPending = false;
 

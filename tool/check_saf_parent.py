@@ -29,8 +29,60 @@ def die(message: str) -> None:
 
 
 def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//.*?$", "", text, flags=re.M)
+    """Remove // and /* */ comments without touching string/char literals.
+
+    A naive `re.sub(r"/\\*.*?\\*/", ...)` swallows everything from a `/*` that
+    occurs inside a Kotlin string such as `"*/*"` up to the next real `*/`,
+    deleting whole functions (createDir included). Strings, escapes, char
+    literals and Kotlin raw strings (\"\"\" ... \"\"\") are copied verbatim.
+    Newlines inside block comments are kept so tokens on either side never
+    merge; that only makes the checks below stricter, never looser.
+    """
+    out: list[str] = []
+    i = 0
+    size = len(text)
+    while i < size:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < size else ""
+        if ch == "/" and nxt == "/":
+            while i < size and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i < size and not (text[i] == "*" and i + 1 < size
+                                    and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            if i < size:
+                i += 2  # closing */
+            continue
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:end + 3])
+            i = end + 3
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < size:
+                current = text[i]
+                out.append(current)
+                i += 1
+                if current == "\\" and i < size:
+                    out.append(text[i])
+                    i += 1
+                elif current == quote:
+                    break
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def function_body(text: str, name: str) -> str:
@@ -113,6 +165,18 @@ def self_test() -> None:
     }
     """
     assert_parent_ops(good)
+    # 회귀: 문자열 리터럴 "*/*" 안의 "/*"는 주석이 아니다. 이전 strip_comments는
+    # 그 "/*"부터 뒤의 첫 "*/"까지를 블록 주석으로 지워 createDir를 잃었다.
+    literal_case = (
+        'val marker = "*/*"\n'
+        "// subsequent line comment\n"
+        + good
+        + "\n/* trailing block comment */\n"
+    )
+    try:
+        assert_parent_ops(strip_comments(literal_case))
+    except CheckError as error:
+        die(f'self-test: "*/*" literal was stripped as a comment: {error}')
     bad = good.replace(
         """val segments = uri.pathSegments
         return if (segments.size == 2 && segments[0] == "tree") {

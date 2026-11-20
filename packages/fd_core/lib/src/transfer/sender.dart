@@ -360,8 +360,10 @@ class Sender {
       }
       digest.close();
       await _send(FileEnd(i: message.i, sha256: digestHex(output)));
-    } on FdError catch (e) {
-      if (e.code != FdErrorCode.CONN_LOST) {
+    } catch (e) {
+      // §17.11-4: a stalled source read (TimeoutException) and any other
+      // source failure become file_error so the receiver moves on.
+      if (!_cancelled && !(e is FdError && e.code == FdErrorCode.CONN_LOST)) {
         try {
           await _send(FileErrorMsg(
             i: message.i,

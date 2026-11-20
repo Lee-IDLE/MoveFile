@@ -137,8 +137,6 @@ class _ReadyScreenState extends State<ReadyScreen> {
     final theme = Theme.of(context);
     final secondary = theme.textTheme.bodySmall
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final busy = controller.offerPending ||
-        controller.state == ConnState.transferring;
 
     return PopScope(
       canPop: false,
@@ -160,6 +158,10 @@ class _ReadyScreenState extends State<ReadyScreen> {
         body: ListenableBuilder(
           listenable: controller,
           builder: (context, _) {
+            // §17.7/§17.11-1: read the gate inside the builder; the outer build
+            // does not rerun on controller changes.
+            final busy = controller.offerPending ||
+                controller.state == ConnState.transferring;
             return Column(
               children: [
                 Padding(
