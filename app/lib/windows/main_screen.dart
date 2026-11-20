@@ -137,7 +137,9 @@ class _WindowsMainScreenState extends State<WindowsMainScreen>
                         child: SingleChildScrollView(
                           child: Column(
                             children: [
-                              _FolderCard(controller: controller),
+                              _SendItemsCard(controller: controller),
+                              const SizedBox(height: AppTokens.s4),
+                              _ReceiveCard(controller: controller),
                               const SizedBox(height: AppTokens.s4),
                               _TransferCard(controller: controller),
                             ],
@@ -378,8 +380,8 @@ class _TrustedCard extends StatelessWidget {
   }
 }
 
-class _FolderCard extends StatelessWidget {
-  const _FolderCard({required this.controller});
+class _SendItemsCard extends StatelessWidget {
+  const _SendItemsCard({required this.controller});
 
   final ServerController controller;
 
@@ -392,20 +394,78 @@ class _FolderCard extends StatelessWidget {
     final path = controller.settings.lastSharePath;
     final scan = controller.sender.scan;
     final scanning = controller.sender.state == ShareState.scanning;
+    final selected = controller.sender.state != ShareState.none;
+    final files = controller.sender.kind == ShareKind.files;
+
+    final pickers = Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        selected
+            ? TextButton(
+                onPressed: controller.canChangeFolder
+                    ? () => _pickFolder(context)
+                    : null,
+                child: const Text('폴더 선택'),
+              )
+            : FilledButton(
+                onPressed: controller.canChangeFolder
+                    ? () => _pickFolder(context)
+                    : null,
+                child: const Text('폴더 선택'),
+              ),
+        const SizedBox(width: AppTokens.s2),
+        selected
+            ? TextButton(
+                onPressed: controller.canChangeFolder
+                    ? () => _pickFiles(context)
+                    : null,
+                child: const Text('파일 선택'),
+              )
+            : OutlinedButton(
+                onPressed: controller.canChangeFolder
+                    ? () => _pickFiles(context)
+                    : null,
+                child: const Text('파일 선택'),
+              ),
+      ],
+    );
 
     final Widget body;
-    if (path == null) {
-      body = EmptyState(
-        icon: Icons.folder_outlined,
-        title: '보낼 폴더를 선택하세요',
-        actionLabel: '폴더 선택',
-        onAction: () => _pickFolder(context),
+    if (!selected) {
+      body = Column(
+        children: [
+          EmptyState(
+            icon: Icons.folder_outlined,
+            title: '보낼 폴더나 파일을 선택하세요',
+          ),
+          pickers,
+        ],
       );
     } else {
+      final names = scan == null
+          ? const <String>[]
+          : [for (final entry in scan.entries.take(3)) entry.p];
+      final excluded = scan?.excluded ?? 0;
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(path, style: theme.textTheme.bodyMedium),
+          Row(
+            children: [
+              Icon(
+                files ? Icons.insert_drive_file : Icons.folder,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: AppTokens.s2),
+              Expanded(
+                child: Text(
+                  files ? '선택한 파일 ${formatCount(scan?.files ?? 0)}개' : path ?? '',
+                  style: theme.textTheme.bodyMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: AppTokens.s1),
           if (scanning)
             Row(
@@ -421,32 +481,126 @@ class _FolderCard extends StatelessWidget {
             )
           else if (scan != null)
             Text(
-              '파일 ${formatCount(scan.files)}개 · ${formatBytes(scan.bytes)} · 폴더 ${formatCount(scan.dirs)}개',
+              files
+                  ? '파일 ${formatCount(scan.files)}개 · ${formatBytes(scan.bytes)}'
+                      '${excluded > 0 ? ' · 제외 ${formatCount(excluded)}개' : ''}'
+                  : '파일 ${formatCount(scan.files)}개 · ${formatBytes(scan.bytes)} · '
+                      '폴더 ${formatCount(scan.dirs)}개'
+                      '${excluded > 0 ? ' · 제외 ${formatCount(excluded)}개' : ''}',
               style: secondary,
             ),
+          if (files && names.isNotEmpty) ...[
+            const SizedBox(height: AppTokens.s1),
+            Text(
+              names.join(', ') +
+                  ((scan?.files ?? 0) > names.length
+                      ? ' 외 ${formatCount((scan?.files ?? 0) - names.length)}개'
+                      : ''),
+              style: secondary,
+            ),
+          ],
+          if (controller.sender.state == ShareState.error) ...[
+            const SizedBox(height: AppTokens.s2),
+            const InfoBanner(
+              kind: BannerKind.error,
+              message: '보낼 파일을 읽을 수 없습니다. 다시 선택하세요.',
+            ),
+          ],
+          const SizedBox(height: AppTokens.s2),
+          pickers,
         ],
       );
     }
 
     return SectionCard(
-      title: '보낼 폴더',
-      icon: Icons.folder,
-      trailing: path == null
-          ? null
-          : TextButton(
-              onPressed: controller.canChangeFolder
-                  ? () => _pickFolder(context)
-                  : null,
-              child: const Text('변경'),
-            ),
+      title: '보낼 항목',
+      icon: Icons.upload_file,
       child: body,
     );
   }
 
   Future<void> _pickFolder(BuildContext context) async {
-    final uri = await FilePicker.pickDirectory(dialogTitle: '보낼 폴더 선택');
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: '보낼 폴더 선택',
+      windowsOptions: const WindowsOptions(lockParentWindow: true),
+    );
     if (uri == null) return;
     await controller.selectFolder(uri.toFilePath());
+  }
+
+  Future<void> _pickFiles(BuildContext context) async {
+    final picked = await FilePicker.pickFiles(
+      dialogTitle: '보낼 파일 선택',
+      windowsOptions: const WindowsOptions(lockParentWindow: true),
+    );
+    final paths = [
+      for (final file in picked)
+        if (file.path != null) file.path!,
+    ];
+    await controller.selectFiles(paths);
+  }
+}
+
+class _ReceiveCard extends StatelessWidget {
+  const _ReceiveCard({required this.controller});
+
+  final ServerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+
+    return SectionCard(
+      title: '받는 위치',
+      icon: Icons.download,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            controller.receiveDir,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppTokens.s1),
+          Text('휴대폰에서 보낸 항목이 여기에 저장됩니다', style: secondary),
+          if (controller.receiveDirError != null) ...[
+            const SizedBox(height: AppTokens.s2),
+            InfoBanner(
+              kind: BannerKind.error,
+              message: controller.receiveDirError!,
+            ),
+          ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: controller.openReceiveDir,
+                child: const Text('열기'),
+              ),
+              TextButton(
+                onPressed: controller.canChangeReceiveDir
+                    ? () => _pickReceiveDir(context)
+                    : null,
+                child: const Text('변경'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickReceiveDir(BuildContext context) async {
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: '받는 위치 선택',
+      windowsOptions: const WindowsOptions(lockParentWindow: true),
+    );
+    if (uri == null) return;
+    await controller.setReceiveDir(uri.toFilePath());
   }
 }
 
@@ -471,11 +625,13 @@ class _TransferCard extends StatelessWidget {
           : TransferProgressView(progress: progress);
     } else if (controller.lastResult != null) {
       final result = controller.lastResult!;
+      final direction = controller.direction;
       final color = result.outcome == TransferOutcome.completed
           ? tokens.success
           : result.outcome == TransferOutcome.partial
           ? tokens.warning
           : theme.colorScheme.error;
+      final shown = result.failures.take(50).toList();
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -497,16 +653,83 @@ class _TransferCard extends StatelessWidget {
           if (result.code != null) ...[
             const SizedBox(height: AppTokens.s2),
             InfoBanner(
-              message: errorText(result.code!),
+              message: errorText(result.code!, direction: direction),
               kind: BannerKind.error,
             ),
           ],
+          if (shown.isNotEmpty) ...[
+            const SizedBox(height: AppTokens.s2),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text('실패 목록 (${result.failures.length})'),
+              children: [
+                for (final failure in shown)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(failure.path),
+                    subtitle: Text(
+                      errorText(failure.code, direction: direction),
+                    ),
+                  ),
+                if (result.failed > shown.length)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '외 ${formatCount(result.failed - shown.length)}개',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (direction == TransferDirection.phoneToPc)
+            TextButton(
+              onPressed: controller.openReceiveDir,
+              child: const Text('받는 위치 열기'),
+            ),
         ],
       );
     } else {
-      body = Text("휴대폰에서 '가져오기'를 누르면 전송이 시작됩니다", style: secondary);
+      body = Text(
+        "휴대폰에서 '가져오기'나 '보내기'를 누르면 전송이 시작됩니다",
+        style: secondary,
+      );
     }
 
-    return SectionCard(title: '전송', icon: Icons.swap_vert, child: body);
+    return SectionCard(
+      title: '전송',
+      icon: Icons.swap_vert,
+      trailing: controller.state == ServerState.transferring &&
+              controller.direction != null
+          ? _DirectionBadge(direction: controller.direction!)
+          : null,
+      child: body,
+    );
+  }
+}
+
+class _DirectionBadge extends StatelessWidget {
+  const _DirectionBadge({required this.direction});
+
+  final TransferDirection direction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppTokens.s2,
+        vertical: AppTokens.s1,
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(AppTokens.radiusInner),
+      ),
+      child: Text(
+        direction == TransferDirection.pcToPhone ? 'PC → 휴대폰' : '휴대폰 → PC',
+        style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+      ),
+    );
   }
 }

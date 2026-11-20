@@ -90,6 +90,7 @@ class Receiver {
     required this.shareInfo,
     this.onProgress,
     this.progressInterval = const Duration(milliseconds: 500),
+    this.cancelGraceCloses = true,
   });
 
   final SecureSession session;
@@ -97,6 +98,10 @@ class Receiver {
   final ConflictPolicy conflictPolicy;
   final ShareInfoMsg shareInfo;
   final Duration progressInterval;
+
+  /// §17.11-2: false = never close the session when the cancel handshake
+  /// times out (Windows reverse receive).
+  final bool cancelGraceCloses;
   void Function(TransferProgress progress)? onProgress;
 
   final _Inbox _inbox = _Inbox();
@@ -123,6 +128,7 @@ class Receiver {
   bool _cancelling = false;
   bool _begun = false;
   bool _done = false;
+  ShareKind _kind = ShareKind.folder;
 
   Future<TransferResult> run() async {
     final stopwatch = Stopwatch()..start();
@@ -166,6 +172,9 @@ class Receiver {
     unawaited(session.send(const TransferCancel()).catchError((Object _) {}));
   }
 
+  /// True once `transfer_begin` was sent (§17.6-4 fallback in the controller).
+  bool get begun => _begun;
+
   Future<TransferResult> _run(Stopwatch stopwatch) async {
     await session.send(const ManifestReq());
 
@@ -184,6 +193,8 @@ class Receiver {
       }
       if (message is ManifestPage) {
         _shareId ??= message.shareId;
+        // §17.2-3: the first page decides how the root is created.
+        if (entries.isEmpty) _kind = message.kind;
         entries.addAll(message.entries);
         if (message.last) break;
         continue;
@@ -199,9 +210,18 @@ class Receiver {
     _totalFiles = entries.where((e) => !e.d).length;
     _totalBytes = entries.where((e) => !e.d).fold(0, (sum, e) => sum + e.s);
 
-    final rawName = info.name ?? 'PC_Folder';
-    final rootName = validateRelPath(rawName) ? rawName : 'PC_Folder';
-    await destStore.ensureRoot(rootName);
+    if (_kind == ShareKind.files) {
+      // §17.3: picked files land directly in the storage root.
+      final store = destStore;
+      if (store is! BaseRootStore) {
+        throw const FdError(FdErrorCode.FILE_WRITE_FAILED);
+      }
+      await (store as BaseRootStore).useBaseAsRoot();
+    } else {
+      final rawName = info.name ?? 'PC_Folder';
+      final rootName = validateRelPath(rawName) ? rawName : 'PC_Folder';
+      await destStore.ensureRoot(rootName);
+    }
 
     await session.send(TransferBegin(
       shareId: shareId,
@@ -223,9 +243,11 @@ class Receiver {
       }
     }
 
-    final outcome = _failed == 0
+    final outcome = _failed == 0 && _failedDirs.isEmpty
         ? TransferOutcome.completed
-        : (_ok + _skipped > 0 ? TransferOutcome.partial : TransferOutcome.failed);
+        : (_ok + _skipped > 0 || _failedDirs.isNotEmpty
+            ? TransferOutcome.partial
+            : TransferOutcome.failed);
     final code = outcome == TransferOutcome.failed && _failures.isNotEmpty
         ? _failures.last.code
         : null;
@@ -237,19 +259,20 @@ class Receiver {
   }
 
   Future<void> _handleDir(ManifestEntry entry) async {
-    if (!validateRelPath(entry.p)) {
-      _failedDirs[entry.p] = FdErrorCode.DEST_INVALID_PATH;
+    // §17.11-9: a files share has no directories.
+    if (_kind == ShareKind.files || !validateRelPath(entry.p)) {
+      _failDir(entry, FdErrorCode.DEST_INVALID_PATH);
       return;
     }
     final parent = parentOfRel(entry.p);
     final parentFailure = _failedDirs[parent];
     if (parentFailure != null) {
-      _failedDirs[entry.p] = parentFailure;
+      _failDir(entry, parentFailure);
       return;
     }
     final parentDest = _dirMap[parent];
     if (parentDest == null) {
-      _failedDirs[entry.p] = FdErrorCode.DEST_INVALID_PATH;
+      _failDir(entry, FdErrorCode.DEST_INVALID_PATH);
       return;
     }
     final dest = joinRel(parentDest, nameOfRel(entry.p));
@@ -267,14 +290,23 @@ class Receiver {
       }
     } on FdError catch (error) {
       if (_isAbort(error.code)) throw _AbortSignal(error.code);
-      _failedDirs[entry.p] = error.code;
+      _failDir(entry, error.code);
     } catch (_) {
-      _failedDirs[entry.p] = FdErrorCode.FILE_WRITE_FAILED;
+      _failDir(entry, FdErrorCode.FILE_WRITE_FAILED);
     }
+  }
+
+  /// §17.11-6: a failed directory is listed itself; its files follow.
+  void _failDir(ManifestEntry entry, FdErrorCode code) {
+    _failedDirs[entry.p] = code;
+    _failures.add(TransferFailure(path: entry.p, code: code));
   }
 
   Future<void> _handleFile(ManifestEntry entry, String shareId) async {
     if (!validateRelPath(entry.p)) {
+      throw const _FileFailed(FdErrorCode.DEST_INVALID_PATH);
+    }
+    if (_kind == ShareKind.files && entry.p.contains('/')) {
       throw const _FileFailed(FdErrorCode.DEST_INVALID_PATH);
     }
     final parent = parentOfRel(entry.p);
@@ -286,17 +318,11 @@ class Receiver {
     var target = joinRel(parentDest, nameOfRel(entry.p));
     var replaceExisting = false;
 
-    DestStat? existing;
-    try {
-      existing = await destStore.stat(target);
-    } on FdError catch (error) {
-      if (_isAbort(error.code)) throw _AbortSignal(error.code);
-      throw _FileFailed(error.code);
-    }
+    final existing = await _store(() => destStore.stat(target));
 
     if (existing != null) {
       if (existing.isDir) {
-        target = await destStore.uniqueName(target);
+        target = await _store(() => destStore.uniqueName(target));
       } else {
         var conflict = existing.size != entry.s;
         if (!conflict) {
@@ -316,13 +342,23 @@ class Receiver {
           if (conflictPolicy == ConflictPolicy.overwrite) {
             replaceExisting = true;
           } else {
-            target = await destStore.uniqueName(target);
+            target = await _store(() => destStore.uniqueName(target));
           }
         }
       }
     }
 
     await _transfer(entry, shareId, target, replaceExisting);
+  }
+
+  /// Runs a store call and turns its `FdError` into a per-entry failure (§17.6).
+  Future<T> _store<T>(Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } on FdError catch (error) {
+      if (_isAbort(error.code)) throw _AbortSignal(error.code);
+      throw _FileFailed(error.code);
+    }
   }
 
   Future<String> _remoteHash(int id, String shareId) async {
@@ -435,10 +471,11 @@ class Receiver {
         }
         if (error is FdError) {
           if (_isAbort(error.code)) throw _AbortSignal(error.code);
-          if (error.code == FdErrorCode.FILE_WRITE_FAILED) {
-            throw const _FileFailed(FdErrorCode.FILE_WRITE_FAILED);
+          if (error.code == FdErrorCode.PROTO_BAD_FRAME ||
+              error.code == FdErrorCode.CONN_LOST) {
+            rethrow;
           }
-          rethrow;
+          throw _FileFailed(error.code);
         }
         throw const _FileFailed(FdErrorCode.FILE_WRITE_FAILED);
       }
@@ -478,7 +515,7 @@ class Receiver {
       // session already gone
     }
     await _cleanupTemp();
-    if (!acknowledged) {
+    if (!acknowledged && cancelGraceCloses) {
       try {
         await session.send(const Bye(reason: 'cancel'));
       } catch (_) {}
@@ -512,6 +549,8 @@ class Receiver {
         skipped: result.skipped,
         failed: result.failed,
         code: result.code,
+        // §17.2(5): the first 50 failures, in processing order.
+        failures: _failures.take(50).toList(),
       ));
     } catch (_) {}
   }
@@ -521,7 +560,7 @@ class Receiver {
     _doneBytes += size;
     _currentReceived = 0;
     _currentPath = null;
-    _failures.add(TransferFailure(path: path, code: code));
+    _failures.add(TransferFailure(path: path, code: code, size: size));
   }
 
   void _noteBytes(int count) {

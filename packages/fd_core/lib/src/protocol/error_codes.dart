@@ -28,6 +28,10 @@ enum FdErrorCode {
   QR_INVALID,
   CANCELLED,
   INTERNAL,
+  RECV_BUSY,
+  RECV_DIR_UNAVAILABLE,
+  RECV_NO_RESPONSE,
+  OFFER_EXPIRED,
 }
 
 class FdError implements Exception {

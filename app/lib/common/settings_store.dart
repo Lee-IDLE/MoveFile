@@ -10,10 +10,14 @@ class WindowsSettingsStore {
   String? lastSharePath;
   bool firewallBannerDismissed = false;
 
+  /// §17.4: null = `<USERPROFILE>\Downloads\FolderDownload`.
+  String? receiveDir;
+
   Future<void> load() async {
     final data = _store.read();
     lastSharePath = data?['lastSharePath'] as String?;
     firewallBannerDismissed = data?['firewallBannerDismissed'] == true;
+    receiveDir = data?['receiveDir'] as String?;
   }
 
   Future<void> save() async {
@@ -21,6 +25,7 @@ class WindowsSettingsStore {
       'version': 1,
       'lastSharePath': lastSharePath,
       'firewallBannerDismissed': firewallBannerDismissed,
+      'receiveDir': receiveDir,
     });
   }
 }

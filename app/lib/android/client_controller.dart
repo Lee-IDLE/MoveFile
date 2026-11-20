@@ -11,6 +11,7 @@ import '../common/trusted_store.dart';
 import 'connector.dart';
 import 'saf_channel.dart';
 import 'saf_dest_store.dart';
+import 'saf_file_source.dart';
 
 enum ConnState { idle, connecting, connected, transferring, failed }
 
@@ -27,15 +28,24 @@ class ClientController extends ChangeNotifier {
     required this.settings,
     required this.trusted,
     this.connector = connectToHost,
-  });
+  }) {
+    sender = Sender(
+      announceShareInfo: false,
+      requireOffer: true,
+      onChanged: notifyListeners,
+    );
+  }
 
   static const Duration connectBudget = Duration(seconds: 15);
   static const Duration resumeRetryDelay = Duration(seconds: 1);
+  static const Duration offerTimeout = Duration(seconds: 10);
 
   final Identity identity;
   final AndroidSettingsStore settings;
   final TrustedHostStore trusted;
   final HostConnector connector;
+
+  late final Sender sender;
 
   ConnState state = ConnState.idle;
   FdErrorCode? failure;
@@ -52,14 +62,30 @@ class ClientController extends ChangeNotifier {
   TrustedHost? lastHost;
   String deviceId = '';
 
+  /// §17.7: which way the active transfer runs.
+  TransferDirection? direction;
+
+  /// §17.7: true while [보내기] waits for the PC to accept.
+  bool offerPending = false;
+  bool cancelling = false;
+
+  /// §17.6: completes with the phone → PC result after [beginSend].
+  Future<TransferResult>? sendFuture;
+
   SecureSession? _session;
   Receiver? _receiver;
   Completer<void>? _authCompleter;
   Completer<ShareInfoMsg?>? _shareCompleter;
+  Completer<bool>? _offerAccepted;
+  Completer<FdErrorCode>? _offerRejected;
+  Completer<TransferEnd?>? _sendEnd;
+  Timer? _sendEndTimer;
+  bool _cancelSend = false;
   String? _expectedDeviceId;
   Uint8List? _serverPublicKey;
   String? _connectedIp;
   String _deviceName = 'Android';
+  String? _sourceDeviceId;
   bool _initialized = false;
   bool _crashBannerDismissed = false;
   bool _pickerOpen = false;
@@ -82,6 +108,15 @@ class ClientController extends ChangeNotifier {
       shareInfo?.state == ShareState.ready &&
       treeUri != null &&
       storageOk;
+
+  /// §17.7: [보내기] needs a ready source and a live session.
+  bool get canSend =>
+      state == ConnState.connected &&
+      sender.state == ShareState.ready &&
+      !offerPending &&
+      !cancelling;
+
+  bool get canPickSend => !offerPending && state != ConnState.transferring;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -115,6 +150,7 @@ class ClientController extends ChangeNotifier {
   Future<void> connectPair(PairUri pair) async {
     lastPair = pair;
     lastHost = null;
+    await _dropSourceFor(pair.deviceId);
     await _connect(
       hosts: pair.hosts,
       port: pair.port,
@@ -133,6 +169,7 @@ class ClientController extends ChangeNotifier {
       _fail(FdErrorCode.AUTH_KEY_MISMATCH);
       return;
     }
+    await _dropSourceFor(host.deviceId);
     await _connect(
       hosts: host.hosts,
       port: host.port,
@@ -140,6 +177,13 @@ class ClientController extends ChangeNotifier {
       mode: 'resume',
       expectedDeviceId: host.deviceId,
     );
+  }
+
+  /// §17.11-10: the picked source survives a resume to the same PC only.
+  Future<void> _dropSourceFor(String deviceId) async {
+    if (_sourceDeviceId == null || _sourceDeviceId == deviceId) return;
+    _sourceDeviceId = null;
+    await sender.setSource(null);
   }
 
   Future<void> _connect({
@@ -299,10 +343,21 @@ class ClientController extends ChangeNotifier {
       return;
     }
     if (message is ErrorMsg) {
+      final reject = _offerRejected;
+      if (reject != null && !reject.isCompleted) {
+        reject.complete(message.code);
+        return;
+      }
       final completer = _authCompleter;
       if (completer != null && !completer.isCompleted) {
         completer.completeError(FdError(message.code));
       }
+      return;
+    }
+    if (message is TransferEnd) {
+      _sendEndTimer?.cancel();
+      final end = _sendEnd;
+      if (end != null && !end.isCompleted) end.complete(message);
       return;
     }
     if (message is ShareInfoMsg) {
@@ -358,11 +413,25 @@ class ClientController extends ChangeNotifier {
 
     final completer = _authCompleter;
     if (completer != null && !completer.isCompleted) completer.complete();
+    // §17.5: one Sender per session; the source stays across a resume.
+    final session = _session;
+    if (session != null) sender.bind(session);
   }
 
   void _onClosed(SecureSession session, FdError? error) {
     if (!identical(_session, session)) return;
     _session = null;
+    sender.unbind();
+    final offer = _offerAccepted;
+    if (offer != null && !offer.isCompleted) {
+      offer.complete(false);
+    }
+    final reject = _offerRejected;
+    if (reject != null && !reject.isCompleted) {
+      reject.complete(error?.code ?? FdErrorCode.CONN_LOST);
+    }
+    final end = _sendEnd;
+    if (end != null && !end.isCompleted) end.complete(null);
     if (state == ConnState.connecting) {
       // §16.3: 인증 전에 끊기면 close code(§5.2)를 보존해 A3에 그 코드를 쓴다.
       final completer = _authCompleter;
@@ -405,6 +474,9 @@ class ClientController extends ChangeNotifier {
     final session = _session;
     _session = null;
     _receiver = null;
+    sender.unbind();
+    _resetOffer();
+    offerPending = false;
     if (session != null && !session.isClosed) {
       try {
         await session.send(const Bye());
@@ -415,6 +487,13 @@ class ClientController extends ChangeNotifier {
       state = ConnState.idle;
       notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _sendEndTimer?.cancel();
+    sender.unbind();
+    super.dispose();
   }
 
   Future<void> pickStorage() async {
@@ -480,6 +559,7 @@ class ClientController extends ChangeNotifier {
       throw const FdError(FdErrorCode.INTERNAL);
     }
     state = ConnState.transferring;
+    direction = TransferDirection.pcToPhone;
     progress = null;
     result = null;
     notifyListeners();
@@ -515,6 +595,249 @@ class ClientController extends ChangeNotifier {
   }
 
   void cancelTransfer() => _receiver?.cancel();
+
+  /// §17.5: pick a folder to send, surviving a picker-time disconnect.
+  Future<void> pickSendFolder() async {
+    final picked = await _pickWithResume(SafChannel.pickSourceTree);
+    if (picked == null) return;
+    await _setSource(SafTreeSource(
+      treeUri: picked['uri']!,
+      label: picked['label']!,
+    ));
+  }
+
+  /// §17.5: pick one or more documents to send.
+  Future<void> pickSendFiles() async {
+    final picked = await _pickWithResume(SafChannel.pickFiles);
+    if (picked == null || picked.isEmpty) return;
+    final docs = [
+      for (final item in picked)
+        PickedDoc(
+          uri: '${item['uri']}',
+          name: '${item['name']}',
+          size: (item['size'] as num?)?.toInt() ?? -1,
+        ),
+    ];
+    await _setSource(SafFilesSource(docs));
+  }
+
+  Future<void> _setSource(FileSource source) async {
+    _sourceDeviceId = hostDeviceId ?? _expectedDeviceId;
+    await sender.setSource(source);
+    FdLog.info('scan', 'share_selected', {
+      'kind': sender.kind.name,
+      'files': sender.scan?.files ?? 0,
+      'bytes': sender.scan?.bytes ?? 0,
+      'excluded': sender.scan?.excluded ?? 0,
+    });
+    notifyListeners();
+  }
+
+  Future<T?> _pickWithResume<T>(Future<T?> Function() pick) async {
+    final session = _session;
+    _pickerOpen = true;
+    FdLog.info('client', 'picker_open', {});
+    T? picked;
+    try {
+      picked = await pick();
+    } finally {
+      _pickerOpen = false;
+    }
+    FdLog.info('client', 'picker_closed', {
+      'picked': picked != null,
+      'alive': session != null && !session.isClosed,
+    });
+    if (session != null && session.isClosed && state == ConnState.connecting) {
+      final host = hostDeviceId == null ? null : trusted.find(hostDeviceId!);
+      if (host != null) {
+        FdLog.info('client', 'picker_resume', {'mode': 'resume'});
+        await connectHost(host);
+      } else if (lastPair != null) {
+        FdLog.info('client', 'picker_resume', {'mode': 'pair'});
+        await connectPair(lastPair!);
+      }
+    }
+    return picked;
+  }
+
+  /// §17.6-2: send `send_offer` and wait up to 10 s for the PC to accept.
+  /// Returns null when accepted (the transfer is already running in
+  /// [sendFuture]), otherwise the code to show or record.
+  Future<FdErrorCode?> beginSend() async {
+    final session = _session;
+    final info = sender.shareInfo;
+    if (session == null ||
+        session.isClosed ||
+        sender.scan == null ||
+        sender.state != ShareState.ready) {
+      return FdErrorCode.INTERNAL;
+    }
+    if (state != ConnState.connected || offerPending) return FdErrorCode.RECV_BUSY;
+
+    offerPending = true;
+    cancelling = false;
+    _cancelSend = false;
+    direction = TransferDirection.phoneToPc;
+    progress = null;
+    result = null;
+    final accepted = Completer<bool>();
+    final rejected = Completer<FdErrorCode>();
+    _offerAccepted = accepted;
+    _offerRejected = rejected;
+    sender.onManifestRequested = () {
+      if (!accepted.isCompleted) accepted.complete(true);
+    };
+    notifyListeners();
+
+    sender.openOffer();
+    FdLog.info('transfer', 'send_offer', {
+      'kind': info.kind.name,
+      'files': info.files,
+      'bytes': info.bytes,
+    });
+    try {
+      await session.send(SendOffer(
+        shareId: info.shareId ?? '',
+        kind: info.kind,
+        name: info.name,
+        files: info.files,
+        dirs: info.dirs,
+        bytes: info.bytes,
+        excluded: info.excluded,
+      ));
+    } on FdError catch (error) {
+      _resetOffer();
+      sender.closeOffer();
+      return error.code;
+    }
+
+    final winner = await Future.any<Object?>([
+      accepted.future,
+      rejected.future,
+      Future<Object?>.delayed(offerTimeout, () => null),
+    ]);
+    _resetOffer();
+    offerPending = false;
+
+    if (winner == true) {
+      sendFuture = _runSend(session, info);
+      notifyListeners();
+      return null;
+    }
+    sender.closeOffer();
+    if (winner is FdErrorCode) {
+      notifyListeners();
+      return winner;
+    }
+    notifyListeners();
+    return winner == false ? FdErrorCode.CONN_LOST : FdErrorCode.RECV_NO_RESPONSE;
+  }
+
+  void _resetOffer() {
+    _offerAccepted = null;
+    _offerRejected = null;
+    sender.onManifestRequested = null;
+  }
+
+  Future<TransferResult> _runSend(
+    SecureSession session,
+    ShareInfoMsg info,
+  ) async {
+    final stopwatch = Stopwatch()..start();
+    final done = Completer<TransferEnd?>();
+    _sendEnd = done;
+    state = ConnState.transferring;
+    direction = TransferDirection.phoneToPc;
+    progress = null;
+    notifyListeners();
+    await WakelockPlus.enable();
+
+    final end = await done.future;
+    _sendEndTimer?.cancel();
+    _sendEnd = null;
+    sender.closeOffer();
+
+    final TransferResult outcome;
+    if (end != null) {
+      outcome = TransferResult(
+        outcome: end.result,
+        ok: end.ok,
+        skipped: end.skipped,
+        failed: end.failed,
+        totalBytes: progress?.totalBytes ?? info.bytes,
+        duration: stopwatch.elapsed,
+        failures: end.failures,
+        code: end.code,
+      );
+    } else {
+      final code = _cancelSend
+          ? FdErrorCode.CANCELLED
+          : (session.closeError?.code ?? FdErrorCode.CONN_LOST);
+      outcome = TransferResult(
+        outcome: _cancelSend ? TransferOutcome.cancelled : TransferOutcome.failed,
+        ok: 0,
+        skipped: 0,
+        failed: 0,
+        totalBytes: progress?.totalBytes ?? info.bytes,
+        duration: stopwatch.elapsed,
+        failures: const [],
+        code: code,
+      );
+    }
+
+    result = outcome;
+    progress = null;
+    cancelling = false;
+    FdLog.info('transfer', 'transfer_end', {
+      'dir': 'phone_to_pc',
+      'result': outcome.outcome.name,
+      'ok': outcome.ok,
+      'skipped': outcome.skipped,
+      'failed': outcome.failed,
+    });
+    final lost = session.isClosed;
+    if (end == null && !_cancelSend) {
+      failure = outcome.code;
+      state = ConnState.failed;
+    } else if (lost) {
+      failure = session.closeError?.code ?? FdErrorCode.CONN_LOST;
+      state = ConnState.failed;
+    } else {
+      state = ConnState.connected;
+    }
+    _cancelSend = false;
+    notifyListeners();
+    await WakelockPlus.disable();
+    return outcome;
+  }
+
+  /// §17.6-8: ask the PC to stop; close the session after 10 s.
+  Future<void> cancelSend() async {
+    final session = _session;
+    if (session == null || cancelling) return;
+    cancelling = true;
+    _cancelSend = true;
+    notifyListeners();
+    FdLog.info('transfer', 'cancel_req', {});
+    try {
+      await session.send(const CancelReq());
+    } catch (_) {}
+    _sendEndTimer?.cancel();
+    _sendEndTimer = Timer(const Duration(seconds: 10), () {
+      unawaited(_forceCancel(session));
+    });
+  }
+
+  Future<void> _forceCancel(SecureSession session) async {
+    try {
+      await session.send(const Bye(reason: 'cancel'));
+    } catch (_) {}
+    try {
+      await session.close();
+    } catch (_) {}
+    final end = _sendEnd;
+    if (end != null && !end.isCompleted) end.complete(null);
+  }
 
   Future<void> setConflictPolicy(ConflictPolicy policy) async {
     settings.conflictPolicy = policy;

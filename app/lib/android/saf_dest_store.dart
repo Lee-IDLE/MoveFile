@@ -5,10 +5,12 @@ import 'package:fd_core/fd_core.dart';
 import 'saf_channel.dart';
 
 /// DestStore backed by the Android SAF channel (§9.3).
-class SafDestStore implements DestStore {
+class SafDestStore implements DestStore, BaseRootStore {
   SafDestStore(this.treeUri);
 
   final String treeUri;
+
+  static final RegExp _tempFilePattern = RegExp(r'^\.fdtmp-\d+-[0-9a-f]{6}$');
 
   String? _rootUri;
   final Map<String, String> _dirUris = <String, String>{};
@@ -41,6 +43,14 @@ class SafDestStore implements DestStore {
     _dirUris[''] = uri;
     _invalidate(treeUri);
     return rootName;
+  }
+
+  @override
+  Future<void> useBaseAsRoot() async {
+    // §17.3: no new folder; the picked files land in the storage root.
+    _rootUri = treeUri;
+    _dirUris[''] = treeUri;
+    await _list(treeUri);
   }
 
   @override
@@ -160,8 +170,11 @@ class SafDestStore implements DestStore {
     if (cached != null) return cached;
     var entries = await SafChannel.childDocs(parentUri);
     if (_cleaned.add(parentUri)) {
+      // §17.11-11: only our own temp names, never a user file.
       final stale = entries
-          .where((entry) => '${entry['name']}'.startsWith('.fdtmp-'))
+          .where((entry) =>
+              entry['isDir'] != true &&
+              _tempFilePattern.hasMatch('${entry['name']}'))
           .toList();
       for (final entry in stale) {
         try {
@@ -170,7 +183,7 @@ class SafDestStore implements DestStore {
       }
       if (stale.isNotEmpty) {
         entries = entries
-            .where((entry) => !'${entry['name']}'.startsWith('.fdtmp-'))
+            .where((entry) => !stale.contains(entry))
             .toList();
       }
     }

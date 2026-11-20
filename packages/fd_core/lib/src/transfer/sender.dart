@@ -13,13 +13,29 @@ import '../util/bytes.dart';
 import '../util/digest_sink.dart';
 import 'file_source.dart';
 
-/// Server-side share state and file serving (§7.2). One instance per server,
-/// bound to the active session.
+/// Server-side share state and file serving (§7.2, §17.12). One instance per
+/// session; used by Windows for PC → phone and by Android for phone → PC.
 class Sender {
-  Sender({this.onShareInfo, this.onChanged});
+  Sender({
+    this.onShareInfo,
+    this.onChanged,
+    this.announceShareInfo = true,
+    this.requireOffer = false,
+    this.onManifestRequested,
+  });
 
   void Function(ShareInfoMsg info)? onShareInfo;
   void Function()? onChanged;
+
+  /// §17.5: Android shares only through `send_offer`, never `share_info`.
+  final bool announceShareInfo;
+
+  /// §17.11-1: only answer `manifest_req` between [openOffer] and [closeOffer].
+  final bool requireOffer;
+  void Function()? onManifestRequested;
+
+  /// §17.11-1: Windows blocks its forward sender while receiving.
+  bool blocked = false;
 
   FileSource? _source;
   SecureSession? _session;
@@ -30,7 +46,9 @@ class Sender {
   ShareState _state = ShareState.none;
   bool _transferring = false;
   bool _cancelled = false;
+  bool _cancelledSent = false;
   bool _sendingFile = false;
+  bool _offerOpen = false;
   int _acked = 0;
   int _generation = 0;
   Completer<void>? _ackWaiter;
@@ -40,15 +58,24 @@ class Sender {
   ScanResult? get scan => _scan;
   String? get shareId => _shareId;
 
-  ShareInfoMsg get shareInfo => ShareInfoMsg(
-        shareId: _shareId,
-        name: _source?.rootName,
-        state: _state,
-        files: _scan?.files ?? 0,
-        dirs: _scan?.dirs ?? 0,
-        bytes: _scan?.bytes ?? 0,
-        excluded: _scan?.excluded ?? 0,
-      );
+  /// §17.2: the kind of the current source (folder when there is none).
+  ShareKind get kind =>
+      _source == null ? ShareKind.folder : kindOf(_source!);
+
+  ShareInfoMsg get shareInfo {
+    final source = _source;
+    final kind = source == null ? ShareKind.folder : kindOf(source);
+    return ShareInfoMsg(
+      shareId: _shareId,
+      name: kind == ShareKind.files ? null : source?.rootName,
+      state: _state,
+      files: _scan?.files ?? 0,
+      dirs: _scan?.dirs ?? 0,
+      bytes: _scan?.bytes ?? 0,
+      excluded: _scan?.excluded ?? 0,
+      kind: kind,
+    );
+  }
 
   void bind(SecureSession session) {
     unbind();
@@ -62,10 +89,17 @@ class Sender {
     _session = null;
     _transferring = false;
     _cancelled = false;
+    _cancelledSent = false;
     _sendingFile = false;
+    _offerOpen = false;
     _ackWaiter?.complete();
     _ackWaiter = null;
   }
+
+  /// §17.11-1: Android accepts `manifest_req` only while an offer is open.
+  void openOffer() => _offerOpen = true;
+
+  void closeOffer() => _offerOpen = false;
 
   Future<void> setSource(FileSource? source) async {
     _source = source;
@@ -92,8 +126,15 @@ class Sender {
       if (generation != _generation) return;
       _scan = result;
       _byId = {for (final entry in result.entries) entry.i: entry};
-      _shareId = uuidV4();
-      _state = ShareState.ready;
+      // §17.11-8: a file pick with nothing usable is an error, an empty
+      // folder is still a valid (empty) share.
+      if (kindOf(source) == ShareKind.files && result.files == 0) {
+        _shareId = null;
+        _state = ShareState.error;
+      } else {
+        _shareId = uuidV4();
+        _state = ShareState.ready;
+      }
       FdLog.info('scan', 'share_scanned', {
         'files': result.files,
         'bytes': result.bytes,
@@ -115,7 +156,7 @@ class Sender {
   void _emit() {
     final info = shareInfo;
     final session = _session;
-    if (session != null && !session.isClosed) {
+    if (announceShareInfo && session != null && !session.isClosed) {
       unawaited(session.send(info).catchError((Object _) {}));
     }
     onShareInfo?.call(info);
@@ -139,6 +180,7 @@ class Sender {
       case TransferEnd():
         _transferring = false;
         _cancelled = false;
+        _cancelledSent = false;
         onChanged?.call();
       default:
         break;
@@ -166,6 +208,15 @@ class Sender {
   }
 
   Future<void> _handleManifest() async {
+    if (blocked) {
+      await _sendError(FdErrorCode.RECV_BUSY);
+      return;
+    }
+    if (requireOffer && !_offerOpen) {
+      await _sendError(FdErrorCode.OFFER_EXPIRED);
+      return;
+    }
+    onManifestRequested?.call();
     if (_source == null) {
       await _sendError(FdErrorCode.SHARE_NONE);
       return;
@@ -177,6 +228,7 @@ class Sender {
       await _sendError(FdErrorCode.SHARE_NONE);
       return;
     }
+    final kind = _source == null ? ShareKind.folder : kindOf(_source!);
 
     var page = 0;
     var batch = <ManifestEntry>[];
@@ -187,6 +239,7 @@ class Sender {
         page: page++,
         entries: List<ManifestEntry>.of(batch),
         last: last,
+        kind: kind,
       ));
       batch = <ManifestEntry>[];
       bytes = 0;
@@ -205,12 +258,17 @@ class Sender {
   }
 
   Future<void> _handleBegin(TransferBegin message) async {
+    if (blocked) {
+      await _sendError(FdErrorCode.RECV_BUSY);
+      return;
+    }
     if (message.shareId != _shareId) {
       await _sendError(FdErrorCode.SHARE_CHANGED);
       return;
     }
     _transferring = true;
     _cancelled = false;
+    _cancelledSent = false;
     _acked = 0;
     onChanged?.call();
   }
@@ -228,8 +286,11 @@ class Sender {
     }
     try {
       final hash = await source.sha256(message.i);
+      // §17.11-2: a hash that finishes after the cancel is discarded.
+      if (_cancelled) return;
       await _send(FileHashMsg(i: message.i, sha256: hash));
     } catch (_) {
+      if (_cancelled) return;
       await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
     }
   }
@@ -239,7 +300,7 @@ class Sender {
       await _sendError(FdErrorCode.SHARE_CHANGED);
       return;
     }
-    if (_sendingFile) return;
+    if (_sendingFile || _cancelled) return;
 
     final entry = _byId[message.i];
     final source = _source;
@@ -283,7 +344,7 @@ class Sender {
       }
 
       if (aborted) {
-        await _send(const TransferCancelled());
+        await _sendCancelled();
         _finishTransfer();
         return;
       }
@@ -328,15 +389,21 @@ class Sender {
     final waiter = _ackWaiter;
     _ackWaiter = null;
     if (waiter != null && !waiter.isCompleted) waiter.complete();
-    if (!_sendingFile) {
+    // §17.11-2: answer within 1 s even while a hash is still running.
+    await _sendCancelled();
+    if (!_sendingFile) _finishTransfer();
+  }
+
+  Future<void> _sendCancelled() async {
+    if (_cancelledSent) return;
+    _cancelledSent = true;
+    try {
       await _send(const TransferCancelled());
-      _finishTransfer();
-    }
+    } catch (_) {}
   }
 
   void _finishTransfer() {
     _transferring = false;
-    _cancelled = false;
     _sendingFile = false;
     onChanged?.call();
   }

@@ -23,11 +23,12 @@ class ResultScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = context.tokens;
+    final send = controller.direction == TransferDirection.phoneToPc;
     final (icon, color, title) = switch (result.outcome) {
       TransferOutcome.completed => (
           Icons.check_circle,
           tokens.success,
-          '가져오기 완료',
+          send ? '보내기 완료' : '가져오기 완료',
         ),
       TransferOutcome.partial => (
           Icons.warning_amber_rounded,
@@ -70,7 +71,21 @@ class ResultScreen extends StatelessWidget {
               if (result.code != null) ...[
                 const SizedBox(height: AppTokens.s2),
                 Text(
-                  errorText(result.code!),
+                  errorText(
+                    result.code!,
+                    direction: controller.direction,
+                  ),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+              if (send &&
+                  (result.outcome == TransferOutcome.completed ||
+                      result.outcome == TransferOutcome.partial)) ...[
+                const SizedBox(height: AppTokens.s1),
+                Text(
+                  'PC의 받는 위치에 저장했습니다',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall
                       ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
@@ -96,7 +111,17 @@ class ResultScreen extends StatelessWidget {
                           ListTile(
                             dense: true,
                             title: Text(failure.path),
-                            subtitle: Text(errorText(failure.code)),
+                            subtitle: Text(errorText(
+                              failure.code,
+                              direction: controller.direction,
+                            )),
+                          ),
+                        if (result.failed > result.failures.length)
+                          ListTile(
+                            dense: true,
+                            title: Text(
+                              '외 ${formatCount(result.failed - result.failures.length)}개',
+                            ),
                           ),
                       ],
                     ),
@@ -153,6 +178,30 @@ class ResultScreen extends StatelessWidget {
   }
 
   void _retry(BuildContext context) {
+    if (controller.direction == TransferDirection.phoneToPc) {
+      if (controller.sessionAlive) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => TransferScreen(
+              controller: controller,
+              send: true,
+              startSend: true,
+            ),
+          ),
+        );
+      } else {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => ConnectingScreen(
+              controller: controller,
+              pair: controller.lastPair,
+              host: controller.lastHost,
+            ),
+          ),
+        );
+      }
+      return;
+    }
     if (controller.sessionAlive) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(

@@ -15,21 +15,26 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
 /**
- * SAF bridge (§9.3). All methods run on an IO executor and report
+ * SAF bridge (§9.3, §17.5). All methods run on an IO executor and report
  * PlatformException codes that match FdErrorCode names.
  */
 class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandler {
 
     private val io = Executors.newSingleThreadExecutor()
     private val handles = HashMap<Int, OutputStream>()
+    private val readHandles = HashMap<Int, InputStream>()
     private var nextHandle = 1
+    private var nextReadHandle = 1
     private var pendingPick: MethodChannel.Result? = null
+    private var pendingSourcePick: MethodChannel.Result? = null
+    private var pendingFilePick: MethodChannel.Result? = null
 
     private val pickLauncher = (activity as ComponentActivity).registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -57,12 +62,55 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         }
     }
 
+    /** §17.5: send-side folder pick, no persistable grant. */
+    private val sourceTreeLauncher = (activity as ComponentActivity).registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pending = pendingSourcePick
+        pendingSourcePick = null
+        if (pending == null) return@registerForActivityResult
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null) {
+            pending.success(null)
+            return@registerForActivityResult
+        }
+        pending.success(mapOf("uri" to uri.toString(), "label" to treeLabel(uri)))
+    }
+
+    /** §17.5: send-side document pick, one or many. */
+    private val filePickLauncher = (activity as ComponentActivity).registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pending = pendingFilePick
+        pendingFilePick = null
+        if (pending == null) return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK) {
+            pending.success(null)
+            return@registerForActivityResult
+        }
+        val uris = mutableListOf<Uri>()
+        val clip = result.data?.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
+        } else {
+            result.data?.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) {
+            pending.success(null)
+            return@registerForActivityResult
+        }
+        pending.success(uris.mapNotNull { docInfo(it) })
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "pickTree" -> pickTree(result)
+            "pickSourceTree" -> pickSourceTree(result)
+            "pickFiles" -> pickFiles(result)
             "openAppSettings" -> openAppSettings(result)
             "hasPermission" -> runIo(result) { hasPermission(call.arguments as String) }
             "childDocs" -> runIo(result) { childDocs(call.arguments as String) }
+            "queryDoc" -> runReadIo(result) { queryDoc(call.arguments as String) }
             "createDir" -> runIo(result) {
                 val args = call.arguments as Map<*, *>
                 createDir(args["parent"] as String, args["name"] as String)
@@ -91,6 +139,15 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                 null
             }
             "freeBytes" -> runIo(result) { freeBytes(call.arguments as String) }
+            "openRead" -> runReadIo(result) { openRead(call.arguments as String) }
+            "read" -> runReadIo(result) {
+                val args = call.arguments as Map<*, *>
+                read((args["handle"] as Number).toInt(), (args["max"] as Number).toInt())
+            }
+            "closeRead" -> runReadIo(result) {
+                closeRead((call.arguments as Number).toInt())
+                null
+            }
             else -> result.notImplemented()
         }
     }
@@ -107,6 +164,18 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                 activity.runOnUiThread { result.error(code, e.message, null) }
             } catch (e: Exception) {
                 activity.runOnUiThread { result.error("FILE_WRITE_FAILED", e.message, null) }
+            }
+        }
+    }
+
+    /** §17.5: read-side calls never report DEST_* (§17.11-3). */
+    private fun runReadIo(result: MethodChannel.Result, block: () -> Any?) {
+        io.execute {
+            try {
+                val value = block()
+                activity.runOnUiThread { result.success(value) }
+            } catch (e: Exception) {
+                activity.runOnUiThread { result.error("FILE_READ_FAILED", e.message, null) }
             }
         }
     }
@@ -129,6 +198,93 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         } catch (e: Exception) {
             pendingPick = null
             result.error("FILE_WRITE_FAILED", e.message, null)
+        }
+    }
+
+    private fun pickSourceTree(result: MethodChannel.Result) {
+        if (pendingSourcePick != null) {
+            result.error("FILE_READ_FAILED", "picker already open", null)
+            return
+        }
+        pendingSourcePick = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        try {
+            sourceTreeLauncher.launch(intent)
+        } catch (e: Exception) {
+            pendingSourcePick = null
+            result.error("FILE_READ_FAILED", e.message, null)
+        }
+    }
+
+    private fun pickFiles(result: MethodChannel.Result) {
+        if (pendingFilePick != null) {
+            result.error("FILE_READ_FAILED", "picker already open", null)
+            return
+        }
+        pendingFilePick = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            filePickLauncher.launch(intent)
+        } catch (e: Exception) {
+            pendingFilePick = null
+            result.error("FILE_READ_FAILED", e.message, null)
+        }
+    }
+
+    private fun queryDoc(docUri: String): Map<String, Any?>? = docInfo(Uri.parse(docUri))
+
+    private fun docInfo(uri: Uri): Map<String, Any?>? {
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_FLAGS
+        )
+        activity.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val name = cursor.getString(0) ?: return null
+            val size = if (cursor.isNull(1)) -1L else cursor.getLong(1)
+            val flags = if (cursor.isNull(2)) 0 else cursor.getInt(2)
+            val virtual = (flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0
+            return mapOf(
+                "uri" to uri.toString(),
+                "name" to name,
+                "size" to size,
+                "virtual" to virtual
+            )
+        }
+        return null
+    }
+
+    private fun openRead(docUri: String): Int {
+        val stream = activity.contentResolver.openInputStream(Uri.parse(docUri))
+            ?: throw IOException("openInputStream returned null")
+        val handle = nextReadHandle++
+        readHandles[handle] = stream
+        return handle
+    }
+
+    private fun read(handle: Int, max: Int): ByteArray {
+        val stream = readHandles[handle] ?: throw IOException("unknown handle $handle")
+        val buffer = ByteArray(max.coerceAtLeast(1))
+        val count = stream.read(buffer)
+        return if (count <= 0) ByteArray(0) else buffer.copyOf(count)
+    }
+
+    private fun closeRead(handle: Int) {
+        val stream = readHandles.remove(handle) ?: return
+        try {
+            stream.close()
+        } catch (_: Exception) {
         }
     }
 
@@ -161,7 +317,8 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_FLAGS
         )
         activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
@@ -169,13 +326,16 @@ class SafPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                 val name = cursor.getString(1) ?: continue
                 val mime = cursor.getString(2) ?: ""
                 val size = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                val flags = if (cursor.isNull(4)) 0 else cursor.getInt(4)
                 val uri = DocumentsContract.buildDocumentUriUsingTree(parent, id)
                 result.add(
                     mapOf(
                         "name" to name,
                         "uri" to uri.toString(),
                         "isDir" to (mime == DocumentsContract.Document.MIME_TYPE_DIR),
-                        "size" to size
+                        "size" to size,
+                        "virtual" to
+                            ((flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0)
                     )
                 )
             }

@@ -76,3 +76,69 @@ String nameOfRel(String rel) {
 
 String joinRel(String parent, String name) =>
     parent.isEmpty ? name : '$parent/$name';
+
+/// §7.4.2/§17.11-5: `stem (n).ext`, or `name (n)` without an extension.
+String numberedName(String name, int n) {
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0) return '$name ($n)';
+  return '${name.substring(0, dot)} ($n)${name.substring(dot)}';
+}
+
+const Set<String> _reservedNames = {
+  'con',
+  'prn',
+  'aux',
+  'nul',
+  'com1',
+  'com2',
+  'com3',
+  'com4',
+  'com5',
+  'com6',
+  'com7',
+  'com8',
+  'com9',
+  'lpt1',
+  'lpt2',
+  'lpt3',
+  'lpt4',
+  'lpt5',
+  'lpt6',
+  'lpt7',
+  'lpt8',
+  'lpt9',
+};
+
+/// True when a name is a Windows reserved device name (extension included).
+bool isWindowsReservedName(String name) {
+  final stem = name.split('.').first.trimRight();
+  return _reservedNames.contains(nfcNormalize(stem).toLowerCase());
+}
+
+/// §17.6: `validateRelPath` plus Windows-only name rules.
+bool validateWindowsRelPath(String rel) {
+  if (!validateRelPath(rel)) return false;
+  for (final segment in rel.split('/')) {
+    if (isWindowsReservedName(segment)) return false;
+    if (segment.endsWith('.') || segment.endsWith(' ')) return false;
+  }
+  return true;
+}
+
+/// §17.11-7: a root folder name that Windows can create.
+String windowsSafeName(String? name) {
+  if (name == null || name.isEmpty) return 'Phone_Folder';
+  final normalized = nfcNormalize(name);
+  final buffer = StringBuffer();
+  for (final unit in normalized.codeUnits) {
+    if (unit == 0x2f || _isForbidden(unit)) {
+      buffer.write('_');
+    } else {
+      buffer.writeCharCode(unit);
+    }
+  }
+  var result = buffer.toString().replaceFirst(RegExp(r'[. ]+$'), '');
+  if (result.isEmpty) return 'Phone_Folder';
+  if (isWindowsReservedName(result)) result = '_$result';
+  return result;
+}

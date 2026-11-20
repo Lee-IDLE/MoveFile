@@ -7,6 +7,9 @@ import '../transfer/progress.dart';
 
 enum ShareState { none, scanning, ready, error }
 
+/// §17.2: `folder` shares one directory tree, `files` shares picked files.
+enum ShareKind { folder, files }
+
 class ManifestEntry {
   const ManifestEntry({
     required this.i,
@@ -199,6 +202,7 @@ class ShareInfoMsg extends Message {
     this.dirs = 0,
     this.bytes = 0,
     this.excluded = 0,
+    this.kind = ShareKind.folder,
   });
 
   final String? shareId;
@@ -208,6 +212,7 @@ class ShareInfoMsg extends Message {
   final int dirs;
   final int bytes;
   final int excluded;
+  final ShareKind kind;
 
   @override
   String get type => 'share_info';
@@ -222,6 +227,7 @@ class ShareInfoMsg extends Message {
         'dirs': dirs,
         'bytes': bytes,
         'excluded': excluded,
+        'kind': kind.name,
       };
 }
 
@@ -241,12 +247,14 @@ class ManifestPage extends Message {
     required this.page,
     required this.entries,
     required this.last,
+    this.kind = ShareKind.folder,
   });
 
   final String shareId;
   final int page;
   final List<ManifestEntry> entries;
   final bool last;
+  final ShareKind kind;
 
   @override
   String get type => 'manifest_page';
@@ -258,7 +266,55 @@ class ManifestPage extends Message {
         'page': page,
         'entries': entries.map((e) => e.toJson()).toList(),
         'last': last,
+        'kind': kind.name,
       };
+}
+
+/// §17.2(4): Android asks Windows to receive. Fields mirror `share_info`.
+class SendOffer extends Message {
+  const SendOffer({
+    required this.shareId,
+    required this.kind,
+    this.name,
+    this.files = 0,
+    this.dirs = 0,
+    this.bytes = 0,
+    this.excluded = 0,
+  });
+
+  final String shareId;
+  final ShareKind kind;
+  final String? name;
+  final int files;
+  final int dirs;
+  final int bytes;
+  final int excluded;
+
+  @override
+  String get type => 'send_offer';
+
+  @override
+  Map<String, Object?> toJson() => {
+        'type': type,
+        'shareId': shareId,
+        'kind': kind.name,
+        'name': name,
+        'files': files,
+        'dirs': dirs,
+        'bytes': bytes,
+        'excluded': excluded,
+      };
+}
+
+/// §17.2(4): Android cancels an in-flight phone → PC transfer.
+class CancelReq extends Message {
+  const CancelReq();
+
+  @override
+  String get type => 'cancel_req';
+
+  @override
+  Map<String, Object?> toJson() => {'type': type};
 }
 
 class TransferBegin extends Message {
@@ -418,6 +474,7 @@ class TransferEnd extends Message {
     required this.skipped,
     required this.failed,
     this.code,
+    this.failures = const [],
   });
 
   final TransferOutcome result;
@@ -425,6 +482,7 @@ class TransferEnd extends Message {
   final int skipped;
   final int failed;
   final FdErrorCode? code;
+  final List<TransferFailure> failures;
 
   @override
   String get type => 'transfer_end';
@@ -437,6 +495,11 @@ class TransferEnd extends Message {
         'skipped': skipped,
         'failed': failed,
         if (code != null) 'code': code!.name,
+        if (failures.isNotEmpty)
+          'failures': [
+            for (final failure in failures)
+              {'p': failure.path, 'code': failure.code.name},
+          ],
       };
 }
 
@@ -499,6 +562,29 @@ FdErrorCode _code(Map<String, dynamic> json, String key) {
   return code;
 }
 
+ShareKind _kind(Map<String, dynamic> json, String key) {
+  final name = json[key];
+  if (name == null) return ShareKind.folder;
+  final kind = ShareKind.values.where((k) => k.name == name).firstOrNull;
+  if (kind == null) _bad();
+  return kind;
+}
+
+List<TransferFailure> _failures(Map<String, dynamic> json) {
+  final value = json['failures'];
+  if (value == null) return const [];
+  if (value is! List) _bad();
+  final result = <TransferFailure>[];
+  for (final item in value) {
+    if (item is! Map) _bad();
+    final map = Map<String, dynamic>.from(item);
+    result.add(
+      TransferFailure(path: _str(map, 'p'), code: _code(map, 'code')),
+    );
+  }
+  return result;
+}
+
 Message decodeControlJson(Map<String, dynamic> json) {
   final type = json['type'];
   if (type is! String) _bad();
@@ -542,6 +628,7 @@ Message decodeControlJson(Map<String, dynamic> json) {
         dirs: _int(json, 'dirs'),
         bytes: _int(json, 'bytes'),
         excluded: _int(json, 'excluded'),
+        kind: _kind(json, 'kind'),
       );
     case 'manifest_req':
       return const ManifestReq();
@@ -554,7 +641,20 @@ Message decodeControlJson(Map<String, dynamic> json) {
           return ManifestEntry.fromJson(Map<String, dynamic>.from(e));
         }).toList(),
         last: _bool(json, 'last'),
+        kind: _kind(json, 'kind'),
       );
+    case 'send_offer':
+      return SendOffer(
+        shareId: _str(json, 'shareId'),
+        kind: _kind(json, 'kind'),
+        name: _optStr(json, 'name'),
+        files: _int(json, 'files'),
+        dirs: _int(json, 'dirs'),
+        bytes: _int(json, 'bytes'),
+        excluded: _int(json, 'excluded'),
+      );
+    case 'cancel_req':
+      return const CancelReq();
     case 'transfer_begin':
       return TransferBegin(
         shareId: _str(json, 'shareId'),
@@ -602,6 +702,7 @@ Message decodeControlJson(Map<String, dynamic> json) {
         skipped: _int(json, 'skipped'),
         failed: _int(json, 'failed'),
         code: json['code'] == null ? null : _code(json, 'code'),
+        failures: _failures(json),
       );
     case 'transfer_cancel':
       return const TransferCancel();

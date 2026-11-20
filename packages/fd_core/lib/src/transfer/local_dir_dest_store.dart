@@ -7,21 +7,41 @@ import '../protocol/error_codes.dart';
 import '../share/rel_path.dart';
 import '../util/digest_sink.dart';
 import 'dest_store.dart';
+import 'file_source.dart';
 
-/// dart:io DestStore. Used by tests and by the phase-3 Windows receiver.
-class LocalDirDestStore implements DestStore {
-  LocalDirDestStore(this.rootPath) : _base = rootPath;
+final RegExp _tempFilePattern = RegExp(r'^\.fdtmp-\d+-[0-9a-f]{6}$');
+
+/// dart:io DestStore. Used by tests and by the Windows receiver (§17.6).
+class LocalDirDestStore implements DestStore, BaseRootStore {
+  LocalDirDestStore(
+    this.rootPath, {
+    bool? windowsRules,
+    this.markDownloaded = false,
+  })  : _base = rootPath,
+        _windowsRules = windowsRules ?? Platform.isWindows;
 
   final String rootPath;
+
+  /// §17.6: reserved device names and trailing dots/spaces are rejected.
+  final bool _windowsRules;
+
+  /// §17.11-12: writes the Zone.Identifier stream after each rename.
+  final bool markDownloaded;
 
   /// Root directory used by all relative paths; set by [ensureRoot] (§9.2).
   String _base;
 
-  String _abs(String rel) =>
-      '$_base${Platform.pathSeparator}${rel.replaceAll('/', Platform.pathSeparator)}';
+  final Set<String> _cleaned = <String>{};
+
+  String _abs(String rel) => rel.isEmpty
+      ? _base
+      : '$_base${Platform.pathSeparator}${rel.replaceAll('/', Platform.pathSeparator)}';
+
+  String _path(String rel) => windowsLongPath(_abs(rel));
 
   void _check(String rel) {
-    if (!validateRelPath(rel)) {
+    final valid = _windowsRules ? validateWindowsRelPath(rel) : validateRelPath(rel);
+    if (!valid) {
       throw const FdError(FdErrorCode.DEST_INVALID_PATH);
     }
   }
@@ -34,28 +54,43 @@ class LocalDirDestStore implements DestStore {
 
   @override
   Future<String> ensureRoot(String rootName) async {
-    _check(rootName);
-    final existing = await stat(rootName);
-    if (existing != null && existing.isDir) {
+    try {
+      _check(rootName);
+      final existing = await stat(rootName);
+      if (existing != null && existing.isDir) {
+        _base = _abs(rootName);
+        return rootName;
+      }
+      if (existing != null) {
+        final unique = await uniqueName(rootName);
+        await Directory(_path(unique)).create(recursive: true);
+        _base = _abs(unique);
+        return nameOfRel(unique);
+      }
+      await Directory(_path(rootName)).create(recursive: true);
       _base = _abs(rootName);
       return rootName;
+    } catch (e) {
+      if (e is FdError && e.code == FdErrorCode.DEST_NO_SPACE) rethrow;
+      throw const FdError(FdErrorCode.RECV_DIR_UNAVAILABLE, 'root unavailable');
     }
-    if (existing != null) {
-      final unique = await uniqueName(rootName);
-      await Directory(_abs(unique)).create();
-      _base = _abs(unique);
-      return nameOfRel(unique);
+  }
+
+  @override
+  Future<void> useBaseAsRoot() async {
+    try {
+      await Directory(windowsLongPath(rootPath)).create(recursive: true);
+    } catch (e) {
+      throw const FdError(FdErrorCode.RECV_DIR_UNAVAILABLE, 'root unavailable');
     }
-    await Directory(_abs(rootName)).create();
-    _base = _abs(rootName);
-    return rootName;
+    _base = rootPath;
   }
 
   @override
   Future<void> ensureDir(String rel) async {
     _check(rel);
     try {
-      await Directory(_abs(rel)).create();
+      await Directory(_path(rel)).create();
     } catch (e) {
       throw _mapError(e);
     }
@@ -108,7 +143,7 @@ class LocalDirDestStore implements DestStore {
   Future<DestWriter> openWrite(String rel) async {
     _check(rel);
     try {
-      return _LocalWriter(File(_abs(rel)).openWrite());
+      return _LocalWriter(File(_path(rel)).openWrite());
     } catch (e) {
       throw _mapError(e);
     }
@@ -120,11 +155,13 @@ class LocalDirDestStore implements DestStore {
     _check(toRel);
     final from = await _resolve(fromRel);
     if (from == null) throw const FdError(FdErrorCode.FILE_WRITE_FAILED);
+    final to = _path(toRel);
     try {
-      await File(from).rename(_abs(toRel));
+      await File(from).rename(to);
     } catch (e) {
       throw _mapError(e);
     }
+    if (markDownloaded) _markDownloaded(to);
   }
 
   @override
@@ -144,12 +181,29 @@ class LocalDirDestStore implements DestStore {
     }
   }
 
+  /// §17.11-11: only our own temp names are cleaned, never a user file.
+  void _cleanTemp(Directory dir) {
+    if (!_cleaned.add(dir.path)) return;
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        if (!_tempFilePattern.hasMatch(_baseName(entity.path))) continue;
+        try {
+          entity.deleteSync();
+        } catch (_) {}
+      }
+    } on FileSystemException {
+      // unreadable directory: nothing to clean
+    }
+  }
+
   Future<String?> _resolve(String rel) async {
     if (rel.isEmpty) return _base;
     var current = _base;
     for (final segment in rel.split('/')) {
-      final dir = Directory(current);
+      final dir = Directory(windowsLongPath(current));
       if (!await dir.exists()) return null;
+      _cleanTemp(dir);
       String? found;
       try {
         await for (final entity in dir.list(followLinks: false)) {
@@ -167,12 +221,14 @@ class LocalDirDestStore implements DestStore {
     }
     return current;
   }
-}
 
-String numberedName(String name, int n) {
-  final dot = name.lastIndexOf('.');
-  if (dot <= 0) return '$name ($n)';
-  return '${name.substring(0, dot)} ($n)${name.substring(dot)}';
+  /// §17.11-12: best effort; FAT/exFAT has no ADS and that is fine.
+  void _markDownloaded(String path) {
+    try {
+      File('$path:Zone.Identifier')
+          .writeAsStringSync('[ZoneTransfer]\r\nZoneId=3\r\n', flush: true);
+    } catch (_) {}
+  }
 }
 
 String _baseName(String path) {
@@ -185,11 +241,8 @@ FdError _mapError(Object error) {
   if (error is FdError) return error;
   if (error is FileSystemException) {
     final code = error.osError?.errorCode;
-    if (code == 28 || code == 112) {
+    if (code == 28 || code == 112 || code == 39) {
       return const FdError(FdErrorCode.DEST_NO_SPACE, 'disk full');
-    }
-    if (code == 5 || code == 13) {
-      return const FdError(FdErrorCode.DEST_NO_PERMISSION, 'access denied');
     }
   }
   return const FdError(FdErrorCode.FILE_WRITE_FAILED);

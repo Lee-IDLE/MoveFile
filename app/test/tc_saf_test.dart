@@ -40,7 +40,10 @@ void main() {
           if (parent == 'content://tree') {
             return [
               doc('Photos', 'content://photos', isDir: true),
-              doc('.fdtmp-stale', 'content://tmp'),
+              doc('.fdtmp-12-a1b2c3', 'content://tmp-own'),
+              doc('.fdtmp-stale', 'content://tmp-user'),
+              doc('.fdtmp-note.txt', 'content://tmp-note'),
+              doc('.fdtmp-3-abcdef', 'content://tmp-dir', isDir: true),
             ];
           }
           if (parent == 'content://photos') {
@@ -79,7 +82,8 @@ void main() {
     final store = SafDestStore('content://tree');
     final root = await store.ensureRoot('Photos');
     expect(root, 'Photos');
-    expect(deletes, contains('content://tmp'));
+    // §17.11-11 / TC-151: only ^\.fdtmp-\d+-[0-9a-f]{6}$ files, not every .fdtmp- name.
+    expect(deletes, unorderedEquals(['content://tmp-own']));
 
     final before = childCalls.length;
     final stat = await store.stat('foo.txt');

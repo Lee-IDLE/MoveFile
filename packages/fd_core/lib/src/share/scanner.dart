@@ -42,6 +42,36 @@ int compareNames(String a, String b) {
   return result != 0 ? result : a.compareTo(b);
 }
 
+/// §17.11-5: renames duplicates with `numberedName`, keeping the given order.
+/// Callers pass names already sorted by [compareNames].
+List<String> dedupeSourceNames(List<String> names) {
+  final sorted = List<String>.of(names);
+  final used = <String>{};
+  final result = <String>[];
+  for (var index = 0; index < sorted.length; index++) {
+    final original = sorted[index];
+    final key = nfcNormalize(original).toLowerCase();
+    if (used.add(key)) {
+      result.add(original);
+      continue;
+    }
+    final remaining = sorted
+        .skip(index + 1)
+        .map((name) => nfcNormalize(name).toLowerCase())
+        .toSet();
+    for (var n = 1;; n++) {
+      final candidate = numberedName(original, n);
+      final candidateKey = nfcNormalize(candidate).toLowerCase();
+      if (!used.contains(candidateKey) && !remaining.contains(candidateKey)) {
+        used.add(candidateKey);
+        result.add(candidate);
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 /// §7.1 pre-order DFS scan. Runs synchronously; call it inside an isolate.
 ScanResult scanDirectory(String rootPath) {
   final entries = <ManifestEntry>[];

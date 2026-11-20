@@ -1,12 +1,15 @@
 import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/error_text.dart';
 import '../../ui/theme.dart';
+import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/info_banner.dart';
 import '../../ui/widgets/section_card.dart';
 import '../../ui/widgets/status_dot.dart';
 import '../client_controller.dart';
 import 'connecting_screen.dart';
+import 'result_screen.dart';
 import 'transfer_screen.dart';
 
 class ReadyScreen extends StatefulWidget {
@@ -20,6 +23,7 @@ class ReadyScreen extends StatefulWidget {
 
 class _ReadyScreenState extends State<ReadyScreen> {
   bool _navigated = false;
+  bool _sendTab = false;
 
   @override
   void initState() {
@@ -75,8 +79,56 @@ class _ReadyScreenState extends State<ReadyScreen> {
       ),
     );
     if (confirmed != true) return;
+    widget.controller.sender.closeOffer();
     await widget.controller.disconnect();
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _import() async {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TransferScreen(controller: widget.controller),
+      ),
+    );
+  }
+
+  Future<void> _send() async {
+    final controller = widget.controller;
+    final code = await controller.beginSend();
+    if (!mounted) return;
+    if (code == null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => TransferScreen(controller: controller, send: true),
+        ),
+      );
+      return;
+    }
+    if (code == FdErrorCode.RECV_NO_RESPONSE) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ResultScreen(
+            controller: controller,
+            result: TransferResult(
+              outcome: TransferOutcome.failed,
+              ok: 0,
+              skipped: 0,
+              failed: 0,
+              totalBytes: controller.sender.shareInfo.bytes,
+              duration: Duration.zero,
+              failures: const [],
+              code: code,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    if (controller.state == ConnState.connected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(errorText(code))),
+      );
+    }
   }
 
   @override
@@ -85,6 +137,8 @@ class _ReadyScreenState extends State<ReadyScreen> {
     final theme = Theme.of(context);
     final secondary = theme.textTheme.bodySmall
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final busy = controller.offerPending ||
+        controller.state == ConnState.transferring;
 
     return PopScope(
       canPop: false,
@@ -106,87 +160,43 @@ class _ReadyScreenState extends State<ReadyScreen> {
         body: ListenableBuilder(
           listenable: controller,
           builder: (context, _) {
-            final info = controller.shareInfo;
-            final free = controller.freeBytes;
             return Column(
               children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppTokens.s4,
+                    AppTokens.s2,
+                    AppTokens.s4,
+                    0,
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<bool>(
+                      showSelectedIcon: false,
+                      segments: [
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: _segmentLabel(theme, '가져오기'),
+                        ),
+                        ButtonSegment<bool>(
+                          value: true,
+                          label: _segmentLabel(theme, '보내기'),
+                        ),
+                      ],
+                      selected: {_sendTab},
+                      onSelectionChanged: busy
+                          ? null
+                          : (selection) =>
+                              setState(() => _sendTab = selection.first),
+                    ),
+                  ),
+                ),
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.all(AppTokens.s4),
-                    children: [
-                      SectionCard(
-                        title: 'PC 폴더',
-                        icon: Icons.folder,
-                        child: info == null || info.state != ShareState.ready
-                            ? Text('PC에서 보낼 폴더를 선택하세요', style: secondary)
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    info.name ?? '',
-                                    style: theme.textTheme.titleMedium,
-                                  ),
-                                  const SizedBox(height: AppTokens.s1),
-                                  Text(
-                                    '파일 ${formatCount(info.files)}개 · ${formatBytes(info.bytes)}',
-                                    style: secondary,
-                                  ),
-                                ],
-                              ),
-                      ),
-                      const SizedBox(height: AppTokens.s4),
-                      SectionCard(
-                        title: '저장 위치',
-                        icon: Icons.folder_open,
-                        trailing: controller.treeUri == null
-                            ? null
-                            : TextButton(
-                                onPressed: controller.pickStorage,
-                                child: const Text('변경'),
-                              ),
-                        child: controller.treeUri == null
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('저장 위치를 선택하세요', style: secondary),
-                                  const SizedBox(height: AppTokens.s2),
-                                  OutlinedButton(
-                                    onPressed: controller.pickStorage,
-                                    child: const Text('저장 위치 선택'),
-                                  ),
-                                ],
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    controller.treeLabel ?? '',
-                                    style: theme.textTheme.titleMedium,
-                                  ),
-                                  const SizedBox(height: AppTokens.s1),
-                                  Text(
-                                    '저장 경로: ${controller.treeLabel ?? ''}/${info?.name ?? ''}',
-                                    style: secondary,
-                                  ),
-                                  Text(
-                                    '여유 공간 ${free == null ? '알 수 없음' : formatBytes(free)}',
-                                    style: secondary,
-                                  ),
-                                ],
-                              ),
-                      ),
-                      if (info != null &&
-                          free != null &&
-                          info.bytes > 0 &&
-                          free < info.bytes) ...[
-                        const SizedBox(height: AppTokens.s4),
-                        InfoBanner(
-                          kind: BannerKind.warning,
-                          message:
-                              '여유 공간이 부족할 수 있습니다(전체 ${formatBytes(info.bytes)} / 남음 ${formatBytes(free)}). 이미 받은 파일은 건너뜁니다.',
-                        ),
-                      ],
-                    ],
+                    children: _sendTab
+                        ? _sendBody(secondary)
+                        : _importBody(secondary),
                   ),
                 ),
                 SafeArea(
@@ -197,15 +207,25 @@ class _ReadyScreenState extends State<ReadyScreen> {
                       width: double.infinity,
                       height: AppTokens.minTouchTarget,
                       child: FilledButton(
-                        onPressed: controller.canImport
-                            ? () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) =>
-                                      TransferScreen(controller: controller),
-                                ),
+                        onPressed: _sendTab
+                            ? (controller.canSend ? _send : null)
+                            : (controller.canImport ? _import : null),
+                        child: _sendTab && controller.offerPending
+                            ? const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                  SizedBox(width: AppTokens.s2),
+                                  Text('보내는 중…'),
+                                ],
                               )
-                            : null,
-                        child: const Text('가져오기'),
+                            : Text(_sendTab ? '보내기' : '가져오기'),
                       ),
                     ),
                   ),
@@ -216,5 +236,218 @@ class _ReadyScreenState extends State<ReadyScreen> {
         ),
       ),
     );
+  }
+
+  /// The segment text is drawn as a RichText so the [가져오기] label stays a
+  /// single match for the bottom action button (existing widget tests).
+  Widget _segmentLabel(ThemeData theme, String text) => RichText(
+        text: TextSpan(
+          text: text,
+          style: theme.textTheme.labelLarge,
+        ),
+      );
+
+  List<Widget> _importBody(TextStyle? secondary) {
+    final controller = widget.controller;
+    final theme = Theme.of(context);
+    final info = controller.shareInfo;
+    final free = controller.freeBytes;
+    final files = info?.kind == ShareKind.files;
+
+    return [
+      SectionCard(
+        title: 'PC 항목',
+        icon: files ? Icons.insert_drive_file : Icons.folder,
+        child: info == null || info.state != ShareState.ready
+            ? Text('PC에서 보낼 폴더를 선택하세요', style: secondary)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    files ? '선택한 파일 ${formatCount(info.files)}개' : info.name ?? '',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: AppTokens.s1),
+                  Text(
+                    '파일 ${formatCount(info.files)}개 · ${formatBytes(info.bytes)}',
+                    style: secondary,
+                  ),
+                ],
+              ),
+      ),
+      const SizedBox(height: AppTokens.s4),
+      SectionCard(
+        title: '저장 위치',
+        icon: Icons.folder_open,
+        trailing: controller.treeUri == null
+            ? null
+            : TextButton(
+                onPressed: controller.pickStorage,
+                child: const Text('변경'),
+              ),
+        child: controller.treeUri == null
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('저장 위치를 선택하세요', style: secondary),
+                  const SizedBox(height: AppTokens.s2),
+                  OutlinedButton(
+                    onPressed: controller.pickStorage,
+                    child: const Text('저장 위치 선택'),
+                  ),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    controller.treeLabel ?? '',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: AppTokens.s1),
+                  Text(
+                    files
+                        ? '저장 경로: ${controller.treeLabel ?? ''}'
+                        : '저장 경로: ${controller.treeLabel ?? ''}/${info?.name ?? ''}',
+                    style: secondary,
+                  ),
+                  Text(
+                    '여유 공간 ${free == null ? '알 수 없음' : formatBytes(free)}',
+                    style: secondary,
+                  ),
+                ],
+              ),
+      ),
+      if (info != null && free != null && info.bytes > 0 && free < info.bytes) ...[
+        const SizedBox(height: AppTokens.s4),
+        InfoBanner(
+          kind: BannerKind.warning,
+          message:
+              '여유 공간이 부족할 수 있습니다(전체 ${formatBytes(info.bytes)} / 남음 ${formatBytes(free)}). 이미 받은 파일은 건너뜁니다.',
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _sendBody(TextStyle? secondary) {
+    final controller = widget.controller;
+    final theme = Theme.of(context);
+    final sender = controller.sender;
+    final info = sender.shareInfo;
+    final scan = sender.scan;
+    final selected = sender.state != ShareState.none;
+    final files = sender.kind == ShareKind.files;
+    final pickEnabled = controller.canPickSend;
+
+    final pickers = Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        selected
+            ? TextButton(
+                onPressed: pickEnabled ? controller.pickSendFolder : null,
+                child: const Text('폴더 선택'),
+              )
+            : FilledButton(
+                onPressed: pickEnabled ? controller.pickSendFolder : null,
+                child: const Text('폴더 선택'),
+              ),
+        const SizedBox(width: AppTokens.s2),
+        selected
+            ? TextButton(
+                onPressed: pickEnabled ? controller.pickSendFiles : null,
+                child: const Text('파일 선택'),
+              )
+            : OutlinedButton(
+                onPressed: pickEnabled ? controller.pickSendFiles : null,
+                child: const Text('파일 선택'),
+              ),
+      ],
+    );
+
+    final Widget items;
+    if (!selected) {
+      items = Column(
+        children: [
+          const EmptyState(
+            icon: Icons.upload,
+            title: 'PC로 보낼 폴더나 파일을 선택하세요',
+          ),
+          pickers,
+        ],
+      );
+    } else {
+      items = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                files ? Icons.insert_drive_file : Icons.folder,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: AppTokens.s2),
+              Expanded(
+                child: Text(
+                  files
+                      ? '선택한 파일 ${formatCount(scan?.files ?? 0)}개'
+                      : info.name ?? '',
+                  style: theme.textTheme.titleMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.s1),
+          if (sender.state == ShareState.scanning)
+            Row(
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: AppTokens.s2),
+                Text('계산 중…', style: secondary),
+              ],
+            )
+          else if (sender.state == ShareState.error)
+            const InfoBanner(
+              kind: BannerKind.error,
+              message: '항목을 읽을 수 없습니다. 다시 선택하세요.',
+            )
+          else if (scan != null) ...[
+            Text(
+              '파일 ${formatCount(scan.files)}개 · ${formatBytes(scan.bytes)}'
+              '${files ? '' : ' · 폴더 ${formatCount(scan.dirs)}개'}'
+              '${scan.excluded > 0 ? ' · 제외 ${formatCount(scan.excluded)}개' : ''}',
+              style: secondary,
+            ),
+          ],
+          const SizedBox(height: AppTokens.s2),
+          pickers,
+        ],
+      );
+    }
+
+    return [
+      SectionCard(title: '보낼 항목', icon: Icons.upload_file, child: items),
+      const SizedBox(height: AppTokens.s4),
+      SectionCard(
+        title: '받는 곳',
+        icon: Icons.computer,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${controller.hostName ?? 'PC'}의 받는 위치',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: AppTokens.s1),
+            Text('PC 화면에서 위치를 확인하고 바꿀 수 있습니다.', style: secondary),
+          ],
+        ),
+      ),
+    ];
   }
 }

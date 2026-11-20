@@ -14,6 +14,12 @@ abstract class DestWriter {
 
 enum ConflictPolicy { copy, overwrite }
 
+/// §17.3: stores that can write straight into their base (kind = files).
+/// Separate from [DestStore] so existing implementers stay source compatible.
+abstract interface class BaseRootStore {
+  Future<void> useBaseAsRoot();
+}
+
 /// §9.2 destination storage abstraction.
 abstract class DestStore {
   Future<int> freeBytes();

@@ -2,11 +2,15 @@ import '../protocol/error_codes.dart';
 
 enum TransferOutcome { completed, partial, cancelled, failed }
 
+/// §17.7: which way the active transfer runs.
+enum TransferDirection { pcToPhone, phoneToPc }
+
 class TransferFailure {
-  const TransferFailure({required this.path, required this.code});
+  const TransferFailure({required this.path, required this.code, this.size = 0});
 
   final String path;
   final FdErrorCode code;
+  final int size;
 }
 
 class TransferProgress {

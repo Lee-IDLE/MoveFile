@@ -170,3 +170,79 @@
 - **TC-104 (L2/L3)** SAF 선택 중 끊김 모의: 저장 위치 선택 진행 중 세션이 닫히면 A4 유지, 선택 완료(앱 복귀) 후 resume 재연결 → 연결됨. 재연결 실패면 A3 실패.
 - **TC-105 (L3)** W1 전송 중 끊김: 상단 "대기 중", 전송 카드 "전송 실패" + `CONN_LOST` 문구.
 - 검증 이관: 실제 HyperOS 소켓 종료와 복귀 재연결, 최소화/복원 후 W1 갱신, 두 번째 실행 시 창 앞으로.
+
+## 9. 출시 전 확장 테스트 (2026-11-20, 설계서 §0.2, §17)
+
+①~⑬의 기존 TC는 회귀 테스트로 계속 실행한다. 용어: 정방향 = PC → 휴대폰, 역방향 = 휴대폰 → PC(설계서 §17.1). 역방향 루프백은 서버 쪽에 `Receiver` + `LocalDirDestStore`(임시 폴더), 클라이언트 쪽에 `Sender`(`announceShareInfo:false`, `requireOffer:true`) + 가짜 `FileSource`를 둔다.
+
+| 필수 통과 | 스크립트 TC | 검증 이관(사유) |
+|---|---|---|
+| ⑭ Windows 파일 여러 개 선택 | TC-110~TC-113 | Windows 파일 열기 창 조작 |
+| ⑮ 선택 파일 가져오기 | TC-114~TC-117 | SAF 실제 쓰기 |
+| ⑯ Windows 받는 위치 | TC-120~TC-122 | 폴더 선택 창, 탐색기 열기 |
+| ⑰ 휴대폰 폴더 보내기 | TC-130~TC-136 | SAF 트리 선택 창과 실제 읽기 |
+| ⑱ 휴대폰 파일 여러 개 보내기 | TC-137~TC-139 | SAF 파일 선택 창 |
+| ⑲ 보내기 진행률과 끊김 | TC-140~TC-143 | 실제 네트워크 차단 |
+| ⑳ 보내기 취소 | TC-144~TC-147 | 실기기 조작 |
+| ㉑ PC 쪽 같은 이름 충돌 | TC-150, TC-151 | — |
+| ㉒ 받기 거절 문구 | TC-152~TC-155 | 빼낸 USB 드라이브 |
+
+### ⑭⑮ PC → 휴대폰 파일 선택
+
+- **TC-110 (L1)** `LocalFilesSource.scan`: 파일 3개(0바이트, 한글 이름 포함) → `kind=files`, 엔트리 모두 `d:false`, `p`에 `/` 없음, 이름순, `i`는 1부터, `files=3`, `dirs=0`, `bytes` 합계 일치.
+- **TC-111 (L1)** 제외: 없는 경로, 디렉터리, 링크는 `excluded`로 세고 엔트리에 없음. 직접 고른 `Thumbs.db`·`desktop.ini`는 **포함**(결정 I5). 유효 파일 0개 → `ShareState.error`(§17.11-8).
+- **TC-112 (L1)** 이름 겹침(§17.11-5): `a.txt`, `A.txt`, `a (1).txt`(서로 다른 폴더) → `p`가 서로 다르고 `a (1).txt`라는 원래 이름과 겹치지 않음. `numberedName` 규칙(확장자 있음/없음/점으로 시작).
+- **TC-113 (L2/L3)** `share_info`에 `kind:"files"`, `name:null`, `dirs:0`. `kind`가 없는 `share_info`는 `folder`로 읽힘. `manifest_page.kind`가 들어감. W1 보낼 항목 카드: "선택한 파일 n개", 이름 최대 3개 + "외 n개", [폴더 선택] [파일 선택]. `selectFiles` 후 `lastSharePath == null`.
+- **TC-114 (L2) 핵심** 정방향 루프백 kind=files: 대상 `LocalDirDestStore` 기준 위치 **바로 아래**에 파일이 생기고 새 폴더 없음, 크기·SHA-256 일치, 결과 `completed`.
+- **TC-115 (L2)** 같은 선택으로 다시 전송 → 모두 skipped.
+- **TC-116 (L2)** 루트 처리 종류는 `manifest_page.kind`가 기준(§17.2-3): 생성자 `shareInfo.kind=folder`인데 매니페스트가 `files`면 `useBaseAsRoot` 동작.
+- **TC-117 (L3)** A4 가져오기 탭 PC 항목 카드: kind=files → "선택한 파일 n개", 저장 경로 줄에 폴더명 없음. 카드 제목 "PC 항목".
+
+### ⑯ Windows 받는 위치
+
+- **TC-120 (L1/L3)** 설정 `receiveDir:null` → 기본값 `<USERPROFILE>\Downloads\FolderDownload`. 값이 있으면 그 값. 저장 후 다시 읽어도 유지.
+- **TC-121 (L3)** W1 받는 위치 카드: 경로, 설명 문구, [열기] [변경]. 전송 중(방향 무관)에는 [변경]만 비활성, 정방향 스캔 중에는 활성.
+- **TC-122 (L2)** 쓸 수 없는 폴더(읽기 전용 또는 없는 드라이브)를 받는 위치로 설정 시도 → 저장하지 않고 오류 표시(§17.4).
+
+### ⑰⑱ 휴대폰 → PC
+
+- **TC-130 (L2) 핵심** 역방향 루프백 kind=folder: 하위 폴더, 빈 폴더, 0바이트, 한글 이름, 20 MiB 파일 → 서버 받는 위치 `/<폴더명>/` 아래 상대경로 집합 일치, 크기·SHA-256 일치, `completed`. 흐름 `send_offer` → `manifest_req` → … → `transfer_end`(W→A).
+- **TC-131 (L2)** 같은 폴더 다시 보내기 → 모두 skipped.
+- **TC-132 (L1)** `validateWindowsRelPath`: `CON`, `nul.txt`, `COM1`, `LPT9.log`, 끝이 `.`/공백 → 거짓. `CONSOLE`, `com10` → 참. `windowsSafeName`: `CON`→`_CON`, `nul.txt`→`_nul.txt`, `a:b`→`a_b`, `abc. `→`abc`, null/빈 값→`Phone_Folder`.
+- **TC-133 (L2)** 역방향에서 Windows 예약 이름 파일 → 그 파일만 `DEST_INVALID_PATH` 실패, 나머지 계속, 결과 `partial`. 예약 이름 디렉터리 → 자손까지 실패.
+- **TC-134 (L1)** `SafTreeSource`(가짜 채널 주입): 순서(파일 먼저, 이름순), 금지 문자 이름·크기 -1·`virtual` 문서·`Thumbs.db` 제외 수, 같은 폴더 NFC 겹침 이름 번호 처리, `rootName`(label 마지막 부분, 빈 값 → `Phone_Folder`).
+- **TC-135 (L1)** `SafTreeSource.openRead`: `read`를 빈 배열까지 반복, 끝나면 `closeRead`. `read`가 30초 넘게 멈추면 `FILE_READ_FAILED` + `closeRead`(§17.11-4).
+- **TC-136 (L2)** `Sender(requireOffer:true)`: offer가 닫힌 상태의 `manifest_req` → `error OFFER_EXPIRED`, 세션 유지(§17.11-1). Windows 정방향 `Sender.blocked=true`이면 `manifest_req`/`transfer_begin` → `error RECV_BUSY`.
+- **TC-137 (L2)** 역방향 루프백 kind=files: 받는 위치 바로 아래 생성, 크기·SHA-256 일치.
+- **TC-138 (L1)** `SafFilesSource`: `queryDoc` null/크기 -1/`virtual` → 제외. 유효 0개 → `error`. 이름 겹침 번호 처리.
+- **TC-139 (L3)** A4 보내기 탭: 선택 전 EmptyState와 두 버튼, 선택 후 이름·통계·"제외 n개", 스캔 중 `계산 중…`, [보내기] 활성 조건(§17.7 표), 수락 대기 중 버튼 안 스피너 "보내는 중…"과 탭 전환 비활성.
+
+### ⑲ 진행률과 끊김
+
+- **TC-140 (L2)** 역방향 중 Windows `Receiver`가 500 ms마다 `progress`를 Android로 보냄(간격 ≤ 1 s). Android 컨트롤러 `progress` 갱신.
+- **TC-141 (L3)** W1 전송 카드 방향 배지 "휴대폰 → PC"/"PC → 휴대폰", 진행률 표시. 완료 후 [받는 위치 열기](역방향만).
+- **TC-142 (L2)** 역방향 중 클라이언트 소켓을 끊음 → 서버 `Receiver`가 `CONN_LOST`(15초 이내), 받는 위치에 `.fdtmp-*` 없음. 서버 상태 `listening`, 전송 카드 "전송 실패" + `CONN_LOST` 문구.
+- **TC-143 (L2)** 역방향 중 서버를 닫음 → Android 결과 `failed(CONN_LOST)`. 수락 대기 중(manifest_req 전) 끊김이면 A3 경로(§17.6 Android 7번).
+
+### ⑳ 취소
+
+- **TC-144 (L2) 핵심** 역방향 중 `cancel_req` → Windows `Receiver.cancel()` → `transfer_cancelled` → `transfer_end{cancelled}` → Android 결과 `cancelled`, 10초 이내. 받는 위치에 `.fdtmp-*` 없음, 이미 받은 파일 유지.
+- **TC-145 (L2)** 해시 계산이 오래 걸리는 소스(가짜 `sha256`이 20초 지연)에서 취소 → 송신 측이 1초 안에 `transfer_cancelled`, 늦은 `file_hash`는 보내지 않음(§17.11-2).
+- **TC-146 (L2)** `cancelGraceCloses:false` Receiver: `transfer_cancelled`가 오지 않아도 `bye`를 보내지 않고 5초 뒤 `transfer_end{cancelled}`. 매니페스트 단계 취소 → `transfer_end{cancelled}`(failed 아님).
+- **TC-147 (L2)** `cancel_req` 뒤 Android가 `bye`로 닫음 → Windows 결과 `cancelled`, 문구 "휴대폰에서 전송을 취소했습니다". `cancel_req` 없이 역방향 중 `bye` → `CONN_LOST`. 취소 중 `transfer_end{completed}`가 먼저 오면 결과 `completed`.
+
+### ㉑㉒ 충돌과 거절
+
+- **TC-150 (L2)** 역방향, 받는 위치에 같은 이름·다른 내용 파일 → `이름 (1).ext`로 저장, 기존 파일 내용 불변(Windows는 항상 copy, 결정 I8).
+- **TC-151 (L1)** 남은 임시 파일 정리: `.fdtmp-12-a1b2c3`는 삭제, `.fdtmp-note.txt`(사용자 파일)는 유지(§17.11-11). SAF와 Local 모두.
+- **TC-152 (L2)** `send_offer` 거절: 서버가 전송 중 → `error RECV_BUSY`, 받는 위치 쓰기 불가 → `error RECV_DIR_UNAVAILABLE`, 둘 다 세션 유지, `send_reject` 로그. 알 수 없는 `kind` → `PROTO_BAD_FRAME` close 4002.
+- **TC-153 (L2)** offer 무응답: 서버가 `send_offer`를 무시 → Android 10초 뒤 `RECV_NO_RESPONSE`, 세션 유지. 이후 늦은 `manifest_req` → `OFFER_EXPIRED`.
+- **TC-154 (L1/L3)** 오류 문구: `RECV_BUSY`, `RECV_DIR_UNAVAILABLE`, `RECV_NO_RESPONSE`, `OFFER_EXPIRED`가 §8 문구. 역방향 `direction`이면 `SHARE_NONE`, `SHARE_CHANGED`, `DEST_NO_SPACE`, `DEST_INVALID_PATH`, `FILE_READ_FAILED`, `FILE_WRITE_FAILED`가 §17.11-3 문구. 화면에 코드 이름이 보이지 않음. 역방향 결과 코드에 `DEST_NO_PERMISSION`이 나오지 않고 `RECV_DIR_UNAVAILABLE`.
+- **TC-155 (L3)** A4 거절 시 스낵바 문구가 보이고 A4·"연결됨" 유지.
+
+### 공통
+
+- **TC-160 (L1)** 메시지 직렬화: `send_offer`, `cancel_req` 왕복. `transfer_end.failures` 51개 실패 → 메시지에 50개, `failed=51`. `failures.p`는 매니페스트 원래 경로, 디렉터리 실패 시 자손 각각 포함. A6/W1 실패 목록 "외 n개".
+- **TC-161 (L2)** 역방향으로 받은 파일에 `:Zone.Identifier`(ZoneId=3)가 있음(Windows에서만 실행, ADS 미지원이면 건너뜀)(§17.11-12).
+- **TC-162 (L1)** 로그 이벤트 `share_selected`, `send_offer`, `send_reject`, `recv_begin`, `cancel_req`, `transfer_end.dir`. INFO 이상에 경로·URI가 없음.
+- 검증 이관: Windows 파일 열기 창과 폴더 선택 창, SAF 트리·파일 선택 창, 실제 폰 파일 읽기, 실제 WiFi 끊김, PC 쪽 실제 파일 확인(⑭~㉒ 실기기 전체).

@@ -80,6 +80,43 @@ class SafChannel {
   static Future<int?> freeBytes(String treeUri) async =>
       await _invoke<int>('freeBytes', treeUri);
 
+  /// §17.5: pick a source folder without a persistable grant.
+  static Future<Map<String, String>?> pickSourceTree() async {
+    final result = await _invoke<Map<dynamic, dynamic>>('pickSourceTree');
+    if (result == null) return null;
+    return {
+      'uri': '${result['uri']}',
+      'label': '${result['label']}',
+    };
+  }
+
+  /// §17.5: pick one or more documents to send.
+  static Future<List<Map<String, dynamic>>?> pickFiles() async {
+    final result = await _invoke<List<dynamic>>('pickFiles');
+    if (result == null) return null;
+    return result
+        .whereType<Map<dynamic, dynamic>>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList();
+  }
+
+  static Future<Map<String, dynamic>?> queryDoc(String docUri) async {
+    final result = await _invoke<Map<dynamic, dynamic>>('queryDoc', docUri);
+    return result == null ? null : Map<String, dynamic>.from(result);
+  }
+
+  static Future<int> openRead(String docUri) async =>
+      await _invoke<int>('openRead', docUri) ??
+      (throw const FdError(FdErrorCode.FILE_READ_FAILED));
+
+  static Future<Uint8List> read(int handle, int max) async =>
+      await _invoke<Uint8List>('read', {'handle': handle, 'max': max}) ??
+      Uint8List(0);
+
+  static Future<void> closeRead(int handle) async {
+    await _invoke<void>('closeRead', handle);
+  }
+
   static Future<void> openAppSettings() async {
     await _invoke<void>('openAppSettings');
   }

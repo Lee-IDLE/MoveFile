@@ -9,9 +9,20 @@ import '../client_controller.dart';
 import 'result_screen.dart';
 
 class TransferScreen extends StatefulWidget {
-  const TransferScreen({super.key, required this.controller});
+  const TransferScreen({
+    super.key,
+    required this.controller,
+    this.send = false,
+    this.startSend = false,
+  });
 
   final ClientController controller;
+
+  /// §17.7: phone → PC, using the offer that [ClientController.beginSend] made.
+  final bool send;
+
+  /// §17.7 retry: start a new offer from here instead of A4.
+  final bool startSend;
 
   @override
   State<TransferScreen> createState() => _TransferScreenState();
@@ -28,10 +39,43 @@ class _TransferScreenState extends State<TransferScreen> {
 
   Future<void> _start() async {
     try {
-      final result = await widget.controller.transfer();
+      if (widget.send && widget.startSend) {
+        final code = await widget.controller.beginSend();
+        if (!mounted || _finished) return;
+        if (code != null) {
+          _finished = true;
+          if (code == FdErrorCode.RECV_NO_RESPONSE) {
+            _showResult(TransferResult(
+              outcome: TransferOutcome.failed,
+              ok: 0,
+              skipped: 0,
+              failed: 0,
+              totalBytes: widget.controller.sender.shareInfo.bytes,
+              duration: Duration.zero,
+              failures: const [],
+              code: code,
+            ));
+            return;
+          }
+          if (widget.controller.state == ConnState.connected) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(errorText(code))),
+            );
+            Navigator.of(context).pop();
+          }
+          return;
+        }
+      }
+
+      final result = widget.send
+          ? await (widget.controller.sendFuture ??
+              Future<TransferResult>.error(
+                const FdError(FdErrorCode.INTERNAL),
+              ))
+          : await widget.controller.transfer();
       if (!mounted || _finished) return;
       _finished = true;
-      if (result.code == FdErrorCode.SHARE_NONE) {
+      if (!widget.send && result.code == FdErrorCode.SHARE_NONE) {
         // §7.4.1: no folder on the PC yet, go back to A4 with the message.
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(errorText(FdErrorCode.SHARE_NONE))),
@@ -39,14 +83,7 @@ class _TransferScreenState extends State<TransferScreen> {
         Navigator.of(context).pop();
         return;
       }
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => ResultScreen(
-            controller: widget.controller,
-            result: result,
-          ),
-        ),
-      );
+      _showResult(result);
     } on FdError catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -54,6 +91,17 @@ class _TransferScreenState extends State<TransferScreen> {
       );
       Navigator.of(context).pop();
     }
+  }
+
+  void _showResult(TransferResult result) {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => ResultScreen(
+          controller: widget.controller,
+          result: result,
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmCancel() async {
@@ -74,7 +122,12 @@ class _TransferScreenState extends State<TransferScreen> {
         ],
       ),
     );
-    if (confirmed == true) widget.controller.cancelTransfer();
+    if (confirmed != true) return;
+    if (widget.send) {
+      await widget.controller.cancelSend();
+    } else {
+      widget.controller.cancelTransfer();
+    }
   }
 
   @override
@@ -87,7 +140,7 @@ class _TransferScreenState extends State<TransferScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('전송 중'),
+          title: Text(widget.send ? '보내는 중' : '가져오는 중'),
           leading: IconButton(
             icon: const Icon(Icons.close),
             onPressed: _confirmCancel,
@@ -97,6 +150,7 @@ class _TransferScreenState extends State<TransferScreen> {
           listenable: controller,
           builder: (context, _) {
             final progress = controller.progress;
+            final waiting = widget.send && progress == null;
             return Padding(
               padding: const EdgeInsets.all(AppTokens.s4),
               child: Column(
@@ -106,6 +160,10 @@ class _TransferScreenState extends State<TransferScreen> {
                     TransferProgressView(progress: progress)
                   else
                     const LinearProgressIndicator(minHeight: 8),
+                  if (waiting) ...[
+                    const SizedBox(height: AppTokens.s2),
+                    const Text('PC가 받기를 기다리는 중…'),
+                  ],
                   const SizedBox(height: AppTokens.s6),
                   const InfoBanner(
                     kind: BannerKind.warning,
@@ -115,8 +173,23 @@ class _TransferScreenState extends State<TransferScreen> {
                   SizedBox(
                     height: AppTokens.minTouchTarget,
                     child: OutlinedButton(
-                      onPressed: _confirmCancel,
-                      child: const Text('취소'),
+                      onPressed: controller.cancelling ? null : _confirmCancel,
+                      child: controller.cancelling
+                          ? const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                SizedBox(width: AppTokens.s2),
+                                Text('취소 중…'),
+                              ],
+                            )
+                          : const Text('취소'),
                     ),
                   ),
                 ],

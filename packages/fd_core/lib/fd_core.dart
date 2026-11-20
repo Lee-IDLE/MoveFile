@@ -12,6 +12,7 @@ export 'src/share/scanner.dart';
 export 'src/transfer/dest_store.dart';
 export 'src/transfer/file_source.dart';
 export 'src/transfer/local_dir_dest_store.dart';
+export 'src/transfer/local_files_source.dart';
 export 'src/transfer/progress.dart';
 export 'src/transfer/receiver.dart';
 export 'src/transfer/sender.dart';

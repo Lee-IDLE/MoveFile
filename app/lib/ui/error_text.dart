@@ -1,7 +1,25 @@
 import 'package:fd_core/fd_core.dart';
 
-/// §8 Korean user-facing messages.
-String errorText(FdErrorCode code) {
+/// §8 Korean user-facing messages; §17.11-3 swaps some for phone → PC.
+String errorText(FdErrorCode code, {TransferDirection? direction}) {
+  if (direction == TransferDirection.phoneToPc) {
+    switch (code) {
+      case FdErrorCode.SHARE_NONE:
+        return '보낼 항목을 읽을 수 없습니다. 휴대폰에서 다시 선택하세요.';
+      case FdErrorCode.SHARE_CHANGED:
+        return '보내는 중에 휴대폰의 항목이 바뀌었습니다. 다시 시도하세요.';
+      case FdErrorCode.DEST_NO_SPACE:
+        return 'PC의 여유 공간이 부족합니다.';
+      case FdErrorCode.DEST_INVALID_PATH:
+        return 'PC에서 쓸 수 없는 파일 이름입니다.';
+      case FdErrorCode.FILE_READ_FAILED:
+        return '휴대폰에서 파일을 읽을 수 없습니다.';
+      case FdErrorCode.FILE_WRITE_FAILED:
+        return 'PC에 파일을 저장할 수 없습니다.';
+      default:
+        break;
+    }
+  }
   switch (code) {
     case FdErrorCode.NET_NO_WIFI:
       return '휴대폰이 WiFi에 연결되어 있지 않습니다. PC와 같은 WiFi에 연결한 뒤 다시 시도하세요.';
@@ -55,5 +73,13 @@ String errorText(FdErrorCode code) {
       return '전송을 취소했습니다.';
     case FdErrorCode.INTERNAL:
       return '알 수 없는 오류가 발생했습니다. 로그를 확인하세요.';
+    case FdErrorCode.RECV_BUSY:
+      return 'PC가 다른 전송을 처리하고 있습니다. 끝난 뒤 다시 시도하세요.';
+    case FdErrorCode.RECV_DIR_UNAVAILABLE:
+      return 'PC의 받는 위치를 사용할 수 없습니다. PC에서 받는 위치를 확인하세요.';
+    case FdErrorCode.RECV_NO_RESPONSE:
+      return 'PC가 응답하지 않습니다. 다시 시도하세요.';
+    case FdErrorCode.OFFER_EXPIRED:
+      return '휴대폰이 보내기 요청을 취소했습니다. 휴대폰에서 다시 보내세요.';
   }
 }
