@@ -98,7 +98,9 @@ class SecureSession {
   DateTime _lastFrameAt = DateTime.now();
   bool _handshakeDone = false;
   bool _draining = false;
+  bool _finishing = false;
   bool _closing = false;
+  Completer<void>? _drainDone;
   bool _initiated = false;
   bool _authenticated = false;
   FdError? _initiatedError;
@@ -277,6 +279,23 @@ class SecureSession {
       }
     } finally {
       _draining = false;
+      final waiter = _drainDone;
+      _drainDone = null;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  /// §5.2: the `error` sent before a close decides the code, so let frames the
+  /// transport already handed over finish decoding before the close is read.
+  Future<void> _finishPendingFrames() async {
+    // A transport may report done before its buffered frames reach us.
+    await Future<void>.delayed(Duration.zero);
+    while (_draining || (_pending.isNotEmpty && !_closing)) {
+      if (_draining) {
+        await (_drainDone ??= Completer<void>()).future;
+      } else {
+        await _drain();
+      }
     }
   }
 
@@ -359,8 +378,14 @@ class SecureSession {
   }
 
   void _onTransportDone() {
-    if (_closed.isCompleted) return;
+    if (_closed.isCompleted || _finishing) return;
+    _finishing = true;
+    unawaited(_finish());
+  }
+
+  Future<void> _finish() async {
     _stopTimers();
+    if (!_initiated) await _finishPendingFrames();
     _subscription.cancel();
     final FdError? error;
     if (_initiated) {

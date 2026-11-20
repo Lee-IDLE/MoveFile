@@ -178,9 +178,11 @@ class Sender {
       case TransferCancel():
         _guard(_handleCancel);
       case TransferEnd():
+        // §5.4: the cancel state belongs to the transfer, and the peer's
+        // `transfer_end` can arrive while a file is still streaming. Clearing
+        // it here would let the send loop resume and emit chunks after
+        // `transfer_cancelled`. Only the next `transfer_begin` clears it.
         _transferring = false;
-        _cancelled = false;
-        _cancelledSent = false;
         onChanged?.call();
       default:
         break;
@@ -319,6 +321,8 @@ class Sender {
       await _send(FileErrorMsg(i: message.i, code: FdErrorCode.FILE_READ_FAILED));
       return;
     }
+    // §5.4: a cancel that landed while the size was checked wins.
+    if (_cancelled) return;
 
     _sendingFile = true;
     try {
@@ -343,7 +347,9 @@ class Sender {
         sent += chunk.length;
       }
 
-      if (aborted) {
+      // §5.4: a cancel that landed between the last chunk and the end must not
+      // be followed by `file_end`.
+      if (aborted || _cancelled) {
         await _sendCancelled();
         _finishTransfer();
         return;
