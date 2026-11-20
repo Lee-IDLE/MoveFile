@@ -2,7 +2,7 @@
 
 작성일: 2026-11-16 · 입력 문서: `00-결정사항.md`, `FolderDownload_기획서.md`, `FolderDownload_디자인.md`
 
-이 문서와 `FolderDownload_디자인.md`를 함께 읽으면 1차를 구현할 수 있다. 화면 배치, 토큰 값, 위젯 사양, 문구 형식은 **디자인 문서가 기준**이다. 동작(버튼 활성 조건, 내비게이션, 상태 전이)은 이 문서 §4.1과 §7.7이 기준이다. 2차와 3차는 "확장 지점"만 정의한다.
+이 문서와 `FolderDownload_디자인.md`를 함께 읽으면 1차와 출시 전 확장(§17)을 구현할 수 있다. 화면 배치, 토큰 값, 위젯 사양, 문구 형식은 **디자인 문서가 기준**이다. 동작(버튼 활성 조건, 내비게이션, 상태 전이)은 이 문서 §4.1과 §7.7이 기준이다. 2차와 3차는 "확장 지점"만 정의한다.
 
 ## 0. 필수 통과 목록 (인수 기준)
 
@@ -28,6 +28,22 @@
 | ⑪ | 신뢰 기기 재연결 | 한 번 페어링한 뒤 (a) A4에서 뒤로 → 연결 끊기, (b) Windows 앱 종료 후 다시 실행 각각에 대해, A1에서 그 PC를 탭하면 QR 없이 10초 안에 A4 "연결됨"이 된다. 각각 3회 연속 성공 |
 | ⑫ | W1 상태 갱신 | A4가 "연결됨"이 된 뒤 2초 안에 W1 상단이 "연결됨: <기기명>"이 된다(3회 연속). A4에서 연결을 끊으면 2초 안에 "대기 중"으로 돌아간다 |
 | ⑬ | 기억된 저장 위치 여유 공간 | 저장 위치를 고른 뒤 앱을 완전히 종료하고 다시 연결하면, A4의 저장 위치 카드에 같은 위치와 여유 공간 숫자(예: `48.1 GB`)가 2초 안에 보인다. `-`로 남지 않는다 |
+
+### 0.2 출시 전 확장 필수 통과 (2026-11-19, 결정 I1~I15, 사용자 확정 2026-11-20)
+
+①~⑬은 회귀 항목으로 계속 통과해야 한다. 상세 명세는 §17. 공통 판정 규칙: "N개"는 제외 규칙(§17.5, §17.11-8)을 적용한 **뒤의 유효 개수**다. "상대경로 집합이 같다"는 송신 측에서 제외된 항목("제외 n개"로 표시된 것)을 뺀 집합끼리 비교한다. 검증용 소스에는 제외 대상 이름을 넣지 않는다. 이 표는 2026-11-20 사용자가 확정했다.
+
+| # | 항목 | 통과 조건 |
+|---|---|---|
+| ⑭ | Windows 파일 여러 개 선택 | W1 "보낼 항목" 카드의 [파일 선택] → Windows 파일 열기 창에서 3개 이상 선택 → 카드에 "선택한 파일 N개"와 `파일 N개 · <용량>`이 표시되고, 2초 안에 A4 가져오기 탭의 PC 항목 카드가 같은 개수와 용량으로 갱신된다 |
+| ⑮ | 선택 파일 가져오기 | ⑭ 상태에서 A4 [가져오기] → 끝나면 A6 "가져오기 완료". 선택한 파일이 `<저장 위치>/` **바로 아래**에 있고(새 폴더가 생기지 않음) 각 파일의 크기와 SHA-256이 원본과 같다. 0바이트 파일과 한글 파일명을 포함한다. 같은 선택으로 한 번 더 가져오면 모두 "건너뜀"이다 |
+| ⑯ | Windows 받는 위치 | W1 "받는 위치" 카드에 기본값 `…\Downloads\FolderDownload`가 보이고, [변경]으로 다른 폴더를 고르면 경로가 바뀌며 앱을 다시 시작해도 유지된다. [열기]는 탐색기로 그 폴더를 연다 |
+| ⑰ | 휴대폰 폴더 보내기 | A4 [보내기] 탭 → [폴더 선택] → SAF 창에서 폴더 선택 → 카드에 폴더 이름과 `파일 N개 · <용량> · 폴더 N개`가 보인다 → [보내기] → A5 진행 → A6 "보내기 완료". PC `<받는 위치>/<폴더명>/` 아래 상대경로 집합이 휴대폰 폴더와 같고(하위 폴더, 빈 폴더, 0바이트 파일, 한글 파일명 포함) 모든 파일의 크기와 SHA-256이 일치한다. 같은 폴더를 다시 보내면 모두 "건너뜀"이다 |
+| ⑱ | 휴대폰 파일 여러 개 보내기 | A4 [보내기] 탭 → [파일 선택] → 3개 이상 선택 → 카드에 "선택한 파일 N개" → [보내기] → A6 "보내기 완료". 파일이 PC `<받는 위치>/` 바로 아래에 있고 크기와 SHA-256이 일치한다 |
+| ⑲ | 보내기 진행률과 끊김 | 휴대폰→PC 전송 중 A5와 W1 전송 카드에 진행률(%), 파일 수, 바이트, 속도가 1초 안의 간격으로 갱신되고, W1 전송 카드에 "휴대폰 → PC"가 보인다. 전송 중 Windows 앱을 종료하거나 네트워크를 끊으면 15초 안에 A6에 `CONN_LOST` 문구가 보인다. 휴대폰 WiFi를 끄면 15초(+1초 허용) 안에 W1에 같은 문구가 보이고, PC 받는 위치 아래에 `.fdtmp-*` 파일이 남지 않는다 |
+| ⑳ | 보내기 취소 | 휴대폰→PC 전송 중 A5 [취소] → 확인 → 10초 안에 A6 "전송을 취소했습니다", W1 전송 카드에 "휴대폰에서 전송을 취소했습니다". PC에 `.fdtmp-*` 파일이 남지 않고, 이미 받은 파일은 그대로 남는다 |
+| ㉑ | PC 쪽 같은 이름 충돌 | PC 받는 위치에 같은 이름이지만 내용이 다른 파일이 있을 때 휴대폰에서 그 이름의 파일을 보내면, 기존 파일은 바뀌지 않고 새 파일이 `이름 (1).확장자`로 저장되며 SHA-256이 휴대폰 원본과 같다(결정 I8) |
+| ㉒ | 받기 거절 문구 | PC 받는 위치를 쓸 수 없는 경로(예: 빼낸 USB 드라이브의 폴더)로 바꾼 뒤 휴대폰에서 [보내기]를 누르면, A4에 머문 채로 3초 안에 스낵바 "PC의 받는 위치를 사용할 수 없습니다. PC에서 받는 위치를 확인하세요."가 보이고 연결은 "연결됨"으로 유지된다 |
 
 ---
 
@@ -55,6 +71,13 @@
 | F18 | 신뢰 기기 재연결 보강, 연결 단계별 로그 | `connector.dart`, `client_controller.dart`, `server_controller.dart` | ⑪ |
 | F19 | W1 상태 즉시 갱신 | `server_controller.dart`, W1 화면 | ⑫ |
 | F20 | 기억된 저장 위치 여유 공간 | `client_controller.dart`, `SafPlugin.kt` | ⑬ |
+| F21 | Windows 파일 여러 개 선택과 공유 종류(`kind`) 전파 | `fd_core/transfer/local_files_source.dart`, `server_controller.dart`, W1 | ⑭ |
+| F22 | 선택 파일을 저장 위치 바로 아래에 받기 | `receiver.dart`, `DestStore.useBaseAsRoot`, `saf_dest_store.dart` | ⑮ |
+| F23 | Windows 받는 위치 설정 | `settings_store.dart`, `server_controller.dart`, W1 | ⑯ |
+| F24 | Android 보낼 폴더·파일 선택과 스캔 | `app/lib/android/saf_file_source.dart`, `SafPlugin.kt`, A4 보내기 탭 | ⑰ ⑱ |
+| F25 | 휴대폰 → PC 전송(`send_offer`, Windows 수신) | `client_controller.dart`, `server_controller.dart`, `local_dir_dest_store.dart` | ⑰ ⑱ ⑲ |
+| F26 | 휴대폰 → PC 취소(`cancel_req`) | `client_controller.dart`, `server_controller.dart` | ⑳ |
+| F27 | `transfer_end` 실패 목록 전달과 표시 | `messages.dart`, `receiver.dart`, A6, W1 | ⑮ ⑰ ⑱ |
 
 ---
 
@@ -156,12 +179,12 @@ FolderDownload/
 
 | ID | 플랫폼 | 화면 | 진입 조건 | 주요 상태 | 디자인 |
 |---|---|---|---|---|---|
-| W1 | Windows | 메인(단일 페이지) | 앱 실행 | 서버 상태, QR, 공유 폴더, 전송, 신뢰 기기 | 디자인 §3 |
+| W1 | Windows | 메인(단일 페이지) | 앱 실행 | 서버 상태, QR, 보낼 항목(폴더 또는 파일), 받는 위치, 전송(방향 표시), 신뢰 기기 | 디자인 §3, §17.7 |
 | A1 | Android | 홈(기기 목록) | 앱 실행 | 신뢰 기기 없음/있음 | 디자인 §4 A1 |
 | A2 | Android | QR 스캔 | A1에서 [QR 스캔] | 카메라 권한, 인식 | A2 |
 | A3 | Android | 연결 중 / 실패 | QR 인식 또는 기기 탭 | connecting, failed(code) | A3 |
-| A4 | Android | 연결됨(전송 준비) | 인증 성공 | share_info, 저장 위치, 여유 공간 | A4 |
-| A5 | Android | 전송 중 | [가져오기] | 진행률 | A5 |
+| A4 | Android | 연결됨(전송 준비) | 인증 성공 | [가져오기 \| 보내기] 전환. 가져오기: share_info, 저장 위치, 여유 공간. 보내기: 보낼 항목 선택과 요약(§17.7) | A4 |
+| A5 | Android | 전송 중 | [가져오기] 또는 [보내기] | 진행률(방향별 제목, §17.7) | A5 |
 | A6 | Android | 결과 | 전송 종료 | completed/partial/failed/cancelled | A6 |
 | A7 | Android | 설정 | A1/A4 앱바 메뉴 "설정" | 같은 이름 파일 처리: `같은 이름 사본 저장`(기본) / `같은 이름 덮어쓰기`. debug 빌드에만 개발자 섹션 | A7 |
 | E1 | 양쪽 | 오류 보기 | Android 앱바 메뉴 "오류 보기", A3 실패·A6 실패/일부 실패의 [오류 보기], 비정상 종료 배너의 [오류 보기]. Windows W1 상단 [오류 보기] | 보고서 생성 중 / 표시 | 디자인 §4 E1 |
@@ -277,7 +300,7 @@ kind(1B) = 0x02 → 데이터 청크:  [0x02][fileId u32 BE][offset u64 BE][data
 
 ### 5.4 제어 메시지
 
-모든 제어 메시지는 `{"type": "..."}`을 포함한다. 방향은 W = Windows(송신 측, 서버), A = Android(수신 측, 클라이언트)이다.
+모든 제어 메시지는 `{"type": "..."}`을 포함한다. 방향은 W = Windows(송신 측, 서버), A = Android(수신 측, 클라이언트)이다. 휴대폰 → PC 전송에서는 송신·수신 역할이 바뀐다. 그때의 방향 규칙과 추가 메시지는 §17.2가 기준이다.
 
 **핸드셰이크 (평문 텍스트 프레임)**
 
@@ -457,6 +480,7 @@ Android 쪽 `auth` 응답 처리:
 | 선택 폴더 밖 파일 유출 | id 기반 요청, 링크 제외 |
 | 재전송 공격 | 엄격한 counter |
 | 로그를 통한 유출 | 마스킹(§11) |
+| 페어링한 휴대폰이 보낸 파일(실행 파일 포함) | 받는 위치 밖 쓰기 불가(상대경로·`validateWindowsRelPath` 검증), 덮어쓰기 금지(I8), MOTW 표시(§17.11-12) |
 
 ---
 
@@ -628,6 +652,12 @@ Android 생명주기: 포그라운드 서비스를 쓰지 않는다(결정사항
 | `QR_INVALID` | A | FolderDownload QR 코드가 아닙니다. | A2 하단 스낵바, 스캔 계속 |
 | `CANCELLED` | A | 전송을 취소했습니다. | A6 |
 | `INTERNAL` | 양쪽 | 알 수 없는 오류가 발생했습니다. 로그를 확인하세요. | 해당 화면 오류 |
+| `RECV_BUSY` | W→A | PC가 다른 전송을 처리하고 있습니다. 끝난 뒤 다시 시도하세요. | `send_offer` 거절(§17.6). 세션 유지, A4에 스낵바 |
+| `RECV_DIR_UNAVAILABLE` | W→A | PC의 받는 위치를 사용할 수 없습니다. PC에서 받는 위치를 확인하세요. | `send_offer` 거절 또는 받는 폴더 생성 실패(§17.6). 세션 유지, A4에 스낵바 |
+| `RECV_NO_RESPONSE` | A | PC가 응답하지 않습니다. 다시 시도하세요. | `send_offer` 후 10초 안에 응답 없음(§17.6). A6 failed |
+| `OFFER_EXPIRED` | A→W | 휴대폰이 보내기 요청을 취소했습니다. 휴대폰에서 다시 보내세요. | 닫힌 offer에 대한 `manifest_req` 거절(§17.11-1). 세션 유지, W1 전송 카드 결과 |
+
+역방향에서는 일부 코드의 문구가 다르다(§17.11-3).
 
 ---
 
@@ -834,7 +864,7 @@ DB 엔진은 쓰지 않는다. 모두 `getApplicationSupportDirectory()` 아래 
 | 단계 | 바뀌는 곳 | 바뀌지 않는 곳 |
 |---|---|---|
 | 2차 | `RelayTransport` 추가, Cloudflare Worker + Durable Object(`relay/`), 연결 시 LAN 실패 → 중계 폴백. 방 ID = HKDF(두 기기 정적 공개키를 사전순으로 이어 붙인 값), 입장 시 기기 키로 챌린지를 증명, 중계는 E2E 암호문만 전달 | `SecureSession`, 메시지, `Sender`/`Receiver`, 저장소 |
-| 3차 | Android `SafFileSource`(폴더 또는 파일 선택), Windows `LocalDirDestStore` + 저장 폴더 선택 UI, 방향 협상 메시지 `send_offer` 추가 | 프레임, 암호, 매니페스트/파일 메시지 |
+| 3차 | **출시 전 확장(§17)으로 앞당겨 구현한다.** Android `SafTreeSource`/`SafFilesSource`(폴더 또는 파일 선택), Windows `LocalDirDestStore` + 받는 위치 UI, 방향 협상 메시지 `send_offer` 추가 | 프레임, 암호, 매니페스트/파일 메시지 |
 
 
 ---
@@ -932,3 +962,413 @@ const String supportEmail = '';
 - **Android 신뢰 PC 목록**: 앱 시작 시 `trusted_hosts.json`을 읽어 A1에 표시한다. 네트워크 상태와 무관하다. 읽기 실패는 `trusted_load_failed` WARN, 잘못된 항목은 `trusted_entry_skipped` WARN.
 - **SAF 선택 창 중 연결**: 일부 기기(HyperOS 등)는 백그라운드로 간 앱의 TCP 소켓을 OS가 끊는다. 포그라운드 서비스는 쓰지 않는다(C6). 대신 선택 창이 열려 있는 동안 끊겨도 A4를 유지하고, 앱으로 돌아오면 신뢰 기기 정보로 QR 없이 자동 재연결(resume)한다. 재연결에 실패하면 A3 실패로 간다.
 - **W1 끊김 표시**: 전송 중 끊기면 상단은 §0.1 ⑫대로 "대기 중"으로 돌아가고, 전송 카드는 제목 "전송 실패"와 `CONN_LOST` 문구 배너를 보인다(상단과 다른 연결 상태 문구를 쓰지 않는다).
+
+---
+
+## 17. 출시 전 확장: 파일 선택 보내기(PC → 휴대폰)와 휴대폰 → PC 보내기 (결정 I1~I14)
+
+이 절은 §1~§16에 기능을 더한다. 설계 검토(2026-11-20) 반영 규칙은 §17.11, 송수신 엔진 API는 §17.12에 있다. 이 절과 앞 절이 다르면 이 절을 따른다. 화면 배치와 문구는 디자인 §7이 기준이다.
+
+### 17.1 용어와 역할
+
+| 용어 | 뜻 |
+|---|---|
+| 정방향(F) | PC → 휴대폰. 1차의 기존 흐름. Windows = 송신 측(`Sender`), Android = 수신 측(`Receiver`) |
+| 역방향(R) | 휴대폰 → PC. Android = 송신 측(`Sender`), Windows = 수신 측(`Receiver`) |
+| 공유 종류 `kind` | `folder`(폴더 1개와 그 아래 전체) 또는 `files`(사용자가 고른 파일들, 하위 폴더 없음) |
+
+- WebSocket 서버와 클라이언트(Windows가 리슨, Android가 접속), 핸드셰이크, 인증, 감시(§5.2, §6)는 바뀌지 않는다. 바뀌는 것은 전송 역할뿐이다.
+- 한 세션에서는 방향과 무관하게 **동시에 전송 1개**만 진행한다. 전송 중에는 양쪽 모두 보낼 항목 선택과 받는 위치 변경을 잠근다.
+- 양쪽은 연결된 동안 항상 `Sender` 하나를 세션에 묶어 둔다(Windows: 1차와 같음. Android: §17.5). `Receiver`는 전송 1회마다 새로 만든다. `Sender._onMessage`는 수신 측용 메시지가 아닌 것을 지금처럼 무시하므로, 같은 세션에 `Sender`와 `Receiver`가 함께 구독해도 된다.
+
+### 17.2 프로토콜 변경 (`kProtocolVersion = 1` 유지, 결정 I3)
+
+**(1) 메시지 방향을 역할로 읽는다.** §5.4 표의 공유·전송 메시지는 W/A가 아니라 송신 측(S)·수신 측(R)으로 읽는다.
+
+| 방향 | 메시지 |
+|---|---|
+| S → R | `manifest_page`, `file_hash`, `file_start`, 데이터 청크, `file_end`, `file_error`, `transfer_cancelled`, `error`(`SHARE_NONE`, `SHARE_CHANGED`, 그리고 Android 송신 측의 `OFFER_EXPIRED`만, §17.11-1) |
+| R → S | `manifest_req`, `transfer_begin`, `file_hash_req`, `file_req`, `ack`, `progress`, `transfer_end`, `transfer_cancel` |
+| W → A만 | `hello_ack`, `hello_err`, `auth_ok`, `share_info`, `error`(인증 코드, `SESSION_BUSY`, `AUTH_REVOKED`, `PROTO_BAD_FRAME`, `RECV_BUSY`, `RECV_DIR_UNAVAILABLE`) |
+| A → W만 | `hello`, `auth`, `send_offer`, `cancel_req` |
+| 양방향 | `ping`, `pong`, `bye` |
+
+- §5.4의 "`error`는 W→A만 보낸다"는 규칙을 바꾼다. 역방향에서 Android `Sender`는 `error SHARE_NONE`/`SHARE_CHANGED`를 보낼 수 있다. Windows는 A→W `error`를 받아도 세션을 닫지 않고, 진행 중인 `Receiver`에 넘긴다(§17.6). `Receiver`가 없으면 무시하고 WARN 로그 `unexpected_error{code}`를 남긴다.
+- 받은 쪽이 자기 역할과 맞지 않는 S→R/R→S 메시지를 받으면(예: Windows가 정방향 중에 `manifest_page`를 받음) 무시하고 DEBUG 로그만 남긴다. `PROTO_BAD_FRAME`으로 닫지 않는다. 알 수 없는 `type`은 지금처럼 `PROTO_BAD_FRAME`이다.
+
+**(2) `share_info`에 `kind` 추가.**
+
+| 필드 | 타입 | 규칙 |
+|---|---|---|
+| `kind` | `"folder"\|"files"` | 없으면 `"folder"`로 읽는다. `kind == "files"`이면 `name`은 `null`, `dirs`는 0 |
+
+**(3) `manifest_page`에 `kind` 추가와 엔트리 규칙.** `manifest_page`에 `kind:"folder"|"files"` 필드를 더한다(없으면 `folder`). 수신 측은 루트 처리(`ensureRoot` 또는 `useBaseAsRoot`)를 생성자의 `shareInfo.kind`가 아니라 **첫 `manifest_page`의 `kind`** 로 정한다. 송신 측은 매니페스트를 만든 스냅샷의 종류를 넣는다. kind = files에서는 모든 엔트리가 `d:false`이고, `p`는 `/`가 없는 한 세그먼트 이름이다. 순서는 이름순(§7.1의 비교 규칙). 이름이 겹치는 경우는 송신 측이 §17.3/§17.5 규칙으로 먼저 바꿔서 보낸다.
+
+**(4) 새 메시지.**
+
+| type | 방향 | 필드 | 설명 |
+|---|---|---|---|
+| `send_offer` | A→W | `shareId:string`, `kind`, `name:string\|null`, `files:int`, `dirs:int`, `bytes:int`, `excluded:int` | Android가 [보내기]를 누르면 보냄. 필드는 Android `Sender.shareInfo`의 값(`share_info`와 같은 의미). Windows는 수락하면 **별도 응답 없이** 수신을 시작해 `manifest_req`를 보낸다. 거절하면 `error{code: RECV_BUSY \| RECV_DIR_UNAVAILABLE}`(세션 유지) |
+| `cancel_req` | A→W | — | 역방향 전송 중 Android 사용자가 취소함. Windows `Receiver.cancel()`을 호출하고 이후는 §7.4.3과 같다. 역방향 전송 중이 아니면 무시 |
+
+**(5) `transfer_end`에 실패 목록 추가(결정 I12, 양방향 공통).**
+
+| 필드 | 타입 | 규칙 |
+|---|---|---|
+| `failures` | `[{p:string, code:string}]`, 선택 | 실패한 항목의 상대경로와 오류 코드. 처리 순서대로 **최대 50개**. 실패가 없으면 생략하거나 빈 배열. `failed`가 목록 길이보다 크면 받는 쪽 화면은 "외 n개"를 붙인다 |
+
+`Receiver._sendEnd`가 `_failures`의 앞 50개를 넣는다. 정방향에서 Windows는 이 목록으로 W1 [실패 목록]을 채운다(지금은 빈 목록).
+
+**(6) 정방향 영향.** 정방향 흐름(§5.6)은 `kind`와 `failures`가 더해지는 것 말고는 바뀌지 않는다.
+
+### 17.3 Windows 파일 선택 보내기 (정방향, kind = files)
+
+**`LocalFilesSource`** (`packages/fd_core/lib/src/transfer/local_files_source.dart`, `FileSource` 구현):
+
+```dart
+enum ShareKind { folder, files }          // protocol/messages.dart. 와이어 문자열은 이름 그대로
+
+abstract class FileSource {                // 기존 인터페이스에 kind 추가
+  ShareKind get kind;                       // LocalFileSource → folder
+  String get rootName;                      // kind == files 이면 ''(쓰지 않음)
+  Future<ScanResult> scan();
+  Stream<Uint8List> openRead(int id);
+  Future<String> sha256(int id);
+}
+
+class LocalFilesSource implements FileSource {
+  LocalFilesSource(List<String> absolutePaths);
+}
+```
+
+- `scan()`:
+  1. 각 경로에 대해 `FileSystemEntity.typeSync(path, followLinks: false)`를 본다. 일반 파일이 아니면(없음, 디렉터리, 링크) 제외하고 `excluded += 1`, WARN `share_item_excluded{reason}`.
+  2. 이름 = `p.basename(path)`를 NFC로 정규화. `validateRelPath(이름)`이 거짓이면 제외.
+  3. 직접 고른 파일에는 `Thumbs.db`·`desktop.ini` 제외 규칙을 적용하지 않는다(결정 I5).
+  4. 이름순 정렬(§7.1 비교 규칙) 뒤, 이름이 겹치면(NFC 후 대소문자 무시) 두 번째부터 `numberedName(이름, n)`(§7.4.2 규칙, n = 1, 2, …)으로 바꾼다.
+  5. `i`는 정렬 순서대로 1부터. `s`는 그 시점의 파일 크기. `ScanResult{entries, files: 개수, dirs: 0, bytes: 합계, excluded}`.
+- `openRead`/`sha256`은 `LocalFileSource`와 같은 동작(260자 이상이면 `windowsLongPath`). 공용 코드는 함수로 빼서 두 클래스가 같이 쓴다.
+- `Sender.shareInfo`는 `kind: source.kind`를 넣고, `kind == files`이면 `name: null`.
+- 스캔은 파일 수가 적으므로 `Isolate.run` 없이 실행해도 된다.
+
+**ServerController.**
+- `selectFiles(List<String> paths)`: 빈 목록이면 아무것도 하지 않는다. 아니면 `sender.setSource(LocalFilesSource(paths))`(→ 스캔 → `share_info` 전파). `settings.lastSharePath = null`로 저장한다(파일 선택은 기억하지 않음, 결정 I5).
+- 기존 `selectFolder`는 그대로. 둘 중 마지막에 고른 것이 현재 공유다.
+- 잠금 조건: §4.1 [폴더 선택]과 같음(전송 중이 아니고 스캔 중이 아닐 때).
+- 파일 선택 창: `FilePicker.platform.pickFiles(allowMultiple: true, lockParentWindow: true)`. 취소하면 변화 없음. 결과의 `path`가 null인 항목은 버린다.
+
+**Android 수신(kind = files).**
+- `Receiver`는 `shareInfo.kind == files`이면 `destStore.ensureRoot(...)` 대신 **`destStore.useBaseAsRoot()`** 를 호출한다. 이후 엔트리의 대상 경로는 저장 위치 바로 아래의 이름이다. 충돌 처리, 동일 파일 건너뛰기, 임시 파일, 해시 재시도는 §7.4와 같다.
+- `DestStore`에 메서드 추가(§9.2):
+
+```dart
+Future<void> useBaseAsRoot();   // 루트 폴더를 만들지 않고 저장소 기준 위치(SAF: treeUri, Local: rootPath)를 루트로 쓴다
+```
+
+  - `SafDestStore.useBaseAsRoot()`: `_rootUri = treeUri; _dirUris[''] = treeUri`. 남은 임시 파일 정리(§7.4.2)도 이 위치에 적용된다.
+  - `LocalDirDestStore.useBaseAsRoot()`: `_base = rootPath`. `rootPath`가 없으면 만든다.
+- 정방향 `manifest_req`에 대한 재스캔 규칙(§7.1)은 kind = files에도 똑같이 적용된다(매번 다시 `stat`).
+
+### 17.4 Windows 받는 위치 (결정 I7)
+
+- `settings.json`(Windows)에 `"receiveDir": null | "<절대경로>"`를 더한다. `null`이면 기본값 `<USERPROFILE>\Downloads\FolderDownload`(`Platform.environment['USERPROFILE']`). `USERPROFILE`이 없으면 `getApplicationSupportDirectory()/received`.
+- `ServerController.receiveDir`(getter, 실제 경로), `setReceiveDir(String path)`(저장 후 `notifyListeners`), `openReceiveDir()`(폴더가 없으면 만든 뒤 `explorer.exe <경로>`).
+- 받을 때 폴더가 없으면 `Directory.create(recursive: true)`. 만들 수 없거나 쓰기 테스트(`.fdtmp-probe-<hex6>` 파일 생성 후 삭제)에 실패하면 `RECV_DIR_UNAVAILABLE`.
+- [변경]: `FilePicker.platform.getDirectoryPath(lockParentWindow: true)`. 고른 폴더에 쓰기 테스트를 바로 하고, 실패하면 저장하지 않고 InfoBanner(error) "이 폴더에는 저장할 수 없습니다. 다른 폴더를 고르세요."를 10초 보인다. 받을 때도 같은 검사를 다시 한다(그사이 드라이브가 빠질 수 있음).
+- 변경 잠금: 전송 중(방향 무관)에만 [변경] 비활성. 정방향 공유 폴더가 스캔 중인지는 상관없다.
+
+### 17.5 Android 보낼 항목 선택과 스캔 (결정 I9, I10)
+
+**SAF 채널 추가 메서드(`fd/saf`, §9.3과 같은 규칙: IO 디스패처, 오류는 `PlatformException(code = FdErrorCode 이름)`).**
+
+| 메서드 | 인자 | 반환 | 구현 |
+|---|---|---|---|
+| `pickSourceTree` | — | `{uri, label}` 또는 null | `ACTION_OPEN_DOCUMENT_TREE`. **`takePersistableUriPermission`을 호출하지 않는다.** label 규칙은 `pickTree`와 같다 |
+| `pickFiles` | — | `[{uri, name, size}]` 또는 null(취소) | `ACTION_OPEN_DOCUMENT`, `CATEGORY_OPENABLE`, type `*/*`, `EXTRA_ALLOW_MULTIPLE = true`. 결과는 `clipData`(여러 개) 또는 `data`(1개). 이름과 크기는 `OpenableColumns.DISPLAY_NAME`/`SIZE`. 크기를 모르면 `-1` |
+| `queryDoc` | `docUri` | `{name, size}` 또는 null | 문서가 없거나 권한이 없으면 null. 크기를 모르면 `-1` |
+| `openRead` | `docUri` | `handle:int` | `openInputStream(uri)`를 읽기 핸들 맵에 보관. 실패하면 `FILE_READ_FAILED` |
+| `read` | `handle, max:int` | `bytes`(Uint8List). 빈 배열 = 파일 끝 | 최대 `max` 바이트를 읽는다(Dart는 262,144를 넘김). `IOException` → `FILE_READ_FAILED` |
+| `closeRead` | `handle` | — | close. 없는 핸들은 무시 |
+
+- 폴더 안 목록은 기존 `childDocs`(트리 루트에는 `treeUri`를 넘기는 기존 방식), 해시는 기존 `sha256(docUri)`를 쓴다.
+- `SecurityException`은 위 메서드에서 `FILE_READ_FAILED`로 바꾼다(보낼 때는 `DEST_*`가 아님).
+
+**`app/lib/android/saf_file_source.dart`** (둘 다 `FileSource` 구현):
+
+```dart
+class SafTreeSource implements FileSource {     // kind = folder
+  SafTreeSource({required String treeUri, required String label});
+}
+class SafFilesSource implements FileSource {    // kind = files
+  SafFilesSource(List<PickedDoc> docs);          // PickedDoc{uri, name, size}
+}
+```
+
+- `SafTreeSource.rootName`: `label`의 마지막 `/` 뒤 문자열(`내장 저장공간/DCIM/Camera` → `Camera`). §7.3 세그먼트 규칙에 맞지 않는 문자는 `_`로 바꾸고, 비면 `Phone_Folder`.
+- `SafTreeSource.scan()`: 트리 루트부터 `childDocs`로 전위 DFS. 순서·루트 제외·경로 길이 규칙은 §7.1과 같다. 제외: 이름이 `Thumbs.db`/`desktop.ini`(대소문자 무시)이거나, `validateRelPath`가 거짓(금지 문자 `\ : * ? " < > |`, 제어문자 등. 결정 I10)이거나, 상대경로가 1024바이트를 넘는 항목. 디렉터리를 제외하면 자손 전체를 건너뛰고 `excluded += 1`. 하위 폴더 목록을 읽지 못하면 건너뛰고 `excluded += 1`, WARN. 내부에 `Map<int id, String docUri>`를 둔다. 이름은 NFC로 정규화한다.
+- `SafFilesSource.scan()`: 각 문서를 `queryDoc`으로 다시 확인한다. null이거나 크기가 `-1`이면 제외. 이름 NFC → `validateRelPath` 거짓이면 제외 → 이름순 정렬 → 겹치는 이름은 §17.3과 같이 `numberedName`. `dirs = 0`.
+- `openRead(id)`: `SafChannel.openRead` → `read(handle, 262144)`를 빈 배열이 올 때까지 반복해 그대로 내보낸다 → `finally`에서 `closeRead`. 크기 불일치 판정은 `Sender`가 이미 한다(§7.2 `FILE_CHANGED`).
+- `sha256(id)`: `SafChannel.sha256(docUri)`.
+- 스캔은 수천 개 폴더에서도 UI를 막지 않도록 `await`로 나눠 진행한다(채널 호출이 비동기이므로 별도 Isolate는 쓰지 않음).
+
+**`Sender` 변경(fd_core).**
+- 생성자 인자 `announceShareInfo`(기본 `true`)를 추가한다. `false`이면 `_emit()`이 `share_info`를 **세션으로 보내지 않고** 콜백(`onShareInfo`, `onChanged`)만 호출한다. Android는 `false`로 만든다(Windows는 Android에 `share_info`를 보내지만, Android는 Windows에 `share_info`를 보내지 않는다. §17.2 표).
+
+**ClientController(Android) 추가 상태와 메서드.**
+- `Sender sender = Sender(announceShareInfo: false, onChanged: notifyListeners)`. `auth_ok` 처리 직후 `sender.bind(session)`, 세션이 닫히면 `sender.unbind()`. 보낼 항목(소스)은 컨트롤러에 남아 재연결 뒤에도 유지된다(§16.6 SAF 선택 창 중 재연결과 같은 원칙).
+- `pickSendFolder()`: `pickSourceTree` → null이면 변화 없음 → `sender.setSource(SafTreeSource(...))`(스캔).
+- `pickSendFiles()`: `pickFiles` → null 또는 빈 목록이면 변화 없음 → `sender.setSource(SafFilesSource(...))`.
+- 선택 창이 열린 동안 연결이 끊겨도 A4를 유지하고 돌아오면 자동 재연결한다(§16.6). 선택 결과는 재연결과 무관하게 반영한다.
+- `send()`, `cancelSend()`: §17.6.
+
+### 17.6 휴대폰 → PC 전송 흐름 (역방향)
+
+```
+A (Sender)                                   W (Receiver)
+|-- send_offer{shareId,kind,name,…} -------->|  수락 검사(아래)
+|                                            |  거절 → error{RECV_*}, 세션 유지
+|<------------------------ manifest_req -----|  (= 수락) 상태 transferring(R)
+|  Android Sender 재스캔(§7.1 규칙)            |
+|-- manifest_page × N ---------------------->|
+|<------------------------ transfer_begin ---|
+|  각 엔트리 (§7.4와 같은 절차, 역할만 반대)    |
+|<------------------- file_hash_req / file_req
+|-- file_hash / file_start, 청크…, file_end ->|
+|<------------------------------- ack -------|
+|<-------------------- progress (500 ms) ----|
+|<---------- transfer_end{…, failures} ------|  상태 connected
+```
+
+**Android 쪽(`send()`).**
+1. 활성 조건: 연결 상태 `connected`, `sender.state == ready`, 전송 중 아님. (파일 0개인 빈 폴더도 보낼 수 있다. 받는 쪽은 폴더만 만든다.)
+2. `state = transferring`, `direction = phoneToPc`, `progress = null`, `WakelockPlus.enable()`. `send_offer(sender.shareInfo의 값)`을 보낸다. 로그 `send_offer{kind,files,bytes}`.
+3. 보내기 전에 `sender.openOffer()`를 호출한다(§17.11-1). 10초 안에 `manifest_req`(→ `Sender.onManifestRequested` 콜백) 또는 `error`가 오지 않으면 → `sender.closeOffer()` → 결과 `failed(RECV_NO_RESPONSE)`, A6. 세션은 유지한다. 그 뒤 늦게 온 `manifest_req`는 `Sender`가 `error OFFER_EXPIRED`로 거절한다.
+4. `error RECV_BUSY`/`RECV_DIR_UNAVAILABLE`을 받으면 → `sender.closeOffer()` → 상태 `connected`로 되돌리고 A4에 남아 스낵바로 해당 문구를 보인다. A5는 `manifest_req`를 받은 뒤에 push한다. 그 전에는 [보내기] 버튼 안에 작은 스피너를 보인다.
+5. 진행 중: Windows가 보내는 `progress`로 A5를 갱신한다(기존 `ProgressMsg` 처리). 측정 전에는 `계산 중…`.
+6. `transfer_end`를 받으면 → `sender.closeOffer()` → `TransferResult{outcome: result(취소 요청 중이어도 받은 `result`를 그대로 따른다), ok, skipped, failed, totalBytes: 마지막 `progress.totalBytes`(없으면 offer.bytes), duration: send() 시작부터, failures: 메시지의 failures, code}` → 상태 `connected` → A6. 로그 `transfer_end{dir:"phone_to_pc",…}`.
+7. 세션이 닫히면(`CONN_LOST` 등): A5에 들어간 뒤라면 → `failed(code)` → A6(세션이 없으므로 [완료]는 A1). 아직 A4에서 수락을 기다리던 중이면(A5 전) → §4.1 "A4 연결 끊김" 규칙대로 A3(실패, 코드). 어느 경우든 `Sender`는 기존 `unbind` 동작으로 읽기를 멈추고 offer는 닫힌다.
+8. `cancelSend()`: A5 [취소] → 확인 → `cancel_req`를 보내고 "취소 중…" 표시. 역방향 취소의 시간 제한은 **이 10초 하나뿐**이다. 10초 안에 `transfer_end`가 오지 않으면 `bye`로 세션을 닫고 결과 `cancelled`로 A6. `finally`에서 `WakelockPlus.disable()`.
+
+**Windows 쪽(`ServerController`).**
+1. `send_offer` 수락 검사(순서대로):
+   - 상태가 `connected`가 아니거나(전송 중 등) 이미 `Receiver`가 있으면 → `error RECV_BUSY`. 정방향 공유 폴더가 스캔 중인지는 상관없다.
+   - 받는 위치 준비(§17.4) 실패 → `error RECV_DIR_UNAVAILABLE`.
+   - `kind`가 `folder`/`files`가 아니면 → `error PROTO_BAD_FRAME` + close 4002. `kind == folder`인데 `name`이 null이면 `Phone_Folder`로 본다.
+   - 거절할 때마다 로그 `send_reject{code}`.
+2. 수락: `state = transferring`, `direction = phoneToPc`, `progress = null`, `lastResult = null`, `notifyListeners()`(상태 변경을 다른 비동기 작업 뒤로 미루지 않는다. §16.4), `WakelockPlus.enable()`. 로그 `recv_begin{kind,files,bytes}`.
+3. `Receiver(session, destStore: LocalDirDestStore(receiveDir), conflictPolicy: ConflictPolicy.copy, shareInfo: offer를 ShareInfoMsg로 바꾼 값, onProgress: W1 갱신)`을 만들어 `run()`. 결정 I8에 따라 Windows는 항상 `copy`다.
+   - kind = folder: 루트 이름 = `windowsSafeName(offer.name)`(§17.11-7). `ensureRoot`(§7.4.1 3번과 같은 규칙).
+   - 이 `Receiver`는 `cancelGraceCloses: false`로 만든다(§17.11-2): 취소 뒤 5초 안에 `transfer_cancelled`가 오지 않아도 Windows는 `bye`로 닫지 않는다.
+   - 이 동안 Windows 정방향 `Sender`는 `blocked = true`다(§17.11-1).
+   - kind = files: `useBaseAsRoot()`.
+4. `run()`이 끝나면: `lastResult = 결과`. 세션이 살아 있는데 `Receiver`가 `transfer_end`를 보내지 않은 경우(`transfer_begin` 전에 끝남)에는 `transfer_end`를 보낸다: 매니페스트 단계에서 취소됐으면 `{result:"cancelled", ok:0, skipped:0, failed:0}`, 그 밖(`SHARE_NONE`, `OFFER_EXPIRED` 등)은 `{result:"failed", ok:0, skipped:0, failed:0, code}`. 결과 코드가 `DEST_NO_PERMISSION`이면 `RECV_DIR_UNAVAILABLE`로 바꿔 보내고 기록한다(§17.11-3). `blocked = false`. 상태 `connected`(세션이 끊겼으면 `listening` + §16.6 W1 끊김 표시). `WakelockPlus.disable()`.
+5. `cancel_req` → `cancelRequested = true` → `receiver.cancel()`. 결과가 `cancelled`면 전송 카드 문구 "휴대폰에서 전송을 취소했습니다". `cancelRequested`인 동안 `bye`/4000을 받으면 `CONN_LOST`가 아니라 결과 `cancelled`로 기록하고 같은 문구를 보인다(§5.2의 "전송 중 4000 = `CONN_LOST`"보다 우선). `cancelRequested` 없이 역방향 전송 중에 받은 `bye`/4000은 §5.2대로 `CONN_LOST`다.
+6. 같은 기기의 새 세션으로 교체(§6.7, 4005)되면 진행 중인 `Receiver`는 `CONN_LOST`로 끝나고 상태는 새 세션 기준 `connected`다.
+7. A→W `error`는 `Receiver`의 입력으로 들어가 기존 규칙대로 그 코드로 실패한다(§7.4.1). `SHARE_NONE`, `SHARE_CHANGED`, `OFFER_EXPIRED` 외의 코드도 같은 방식으로 `failed(code)`가 된다.
+
+**Windows 쓰기 규칙(`LocalDirDestStore` 변경).**
+- **Windows 이름 검사**: `rel_path.dart`에 `bool validateWindowsRelPath(String rel)`을 더한다. `validateRelPath`가 참이고, 모든 세그먼트가 (a) 예약 이름(`CON`, `PRN`, `AUX`, `NUL`, `COM1`~`COM9`, `LPT1`~`LPT9`. 대소문자 무시, 확장자가 붙어도 예약. 예: `nul.txt`)이 아니고, (b) `.` 또는 공백으로 끝나지 않을 때 참. `LocalDirDestStore`는 생성자 인자 `windowsRules`(기본값 `Platform.isWindows`)가 참이면 `_check`에서 이 함수를 쓴다. 거짓이면 `DEST_INVALID_PATH`. `Receiver`의 경로 검증(§7.4.1 6번)은 그대로 `validateRelPath`를 쓰고, Windows 전용 거부는 저장소 예외로 들어온다. `Receiver`는 `ensureDir`/`openWrite`/`stat`/`uniqueName`에서 `DEST_INVALID_PATH`가 오면 그 엔트리를 `DEST_INVALID_PATH` 실패로 기록한다(디렉터리면 자손 파일까지. 전체 중단 아님).
+- **긴 경로**: 절대경로가 260자 이상이면 모든 파일 작업에 `windowsLongPath`를 쓴다.
+- **이름 비교**: `stat`/`uniqueName`의 존재 비교는 NFC 후 대소문자 무시(§7.4.2와 같음).
+- **남은 임시 파일 정리**: 어떤 디렉터리를 처음 조회할 때 이름이 `.fdtmp-`로 시작하는 파일을 지운다(§7.4.2 SAF 규칙과 같음).
+- **오류 변환**(`_mapError`): `OSError.errorCode` 112(`ERROR_DISK_FULL`) 또는 39(`ERROR_HANDLE_DISK_FULL`) → `DEST_NO_SPACE`(전체 중단). `ensureRoot`/`useBaseAsRoot`의 실패 → `RECV_DIR_UNAVAILABLE`(전체 중단. 코드를 하나로 통일한다). 그 밖의 파일별 쓰기·rename·delete 실패(예: 다른 프로그램이 파일을 잠금, 5·32) → `FILE_WRITE_FAILED`(그 파일만 실패).
+- `freeBytes()`는 지금처럼 큰 값을 돌려준다. Windows는 미리 여유 공간을 검사하지 않고, 실제로 부족해지면 `DEST_NO_SPACE`로 중단한다.
+- mtime, 속성, ADS는 보존하지 않는다(C10과 같음).
+
+### 17.7 화면과 상태
+
+화면 배치와 문구는 디자인 §7. 여기서는 동작만 정한다.
+
+**Windows `ServerState`와 W1.**
+- `ServerState.transferring`일 때 컨트롤러 필드 `TransferDirection direction`(`pcToPhone`, `phoneToPc`)을 함께 둔다. 상단 상태 문구는 두 방향 모두 `전송 중`.
+- 상태 전이 추가(§7.7 표에 더함):
+
+| 현재 | 이벤트 | 다음 | 표시 |
+|---|---|---|---|
+| connected | `send_offer` 수락 | transferring(phoneToPc) | 전송 카드에 "휴대폰 → PC"와 진행률, 보낼 항목·받는 위치 변경 잠금 |
+| transferring(phoneToPc) | `Receiver` 종료(완료·일부 실패·실패·취소) | connected | 전송 카드 결과 요약, [받는 위치 열기] |
+| transferring(phoneToPc) | `CONN_LOST` | listening | 상단 "대기 중", 전송 카드 "전송 실패" + `CONN_LOST` 배너(§16.6) |
+
+- 정방향 진행률은 지금처럼 Android의 `progress`, 역방향은 자기 `Receiver.onProgress`로 갱신한다(250 ms).
+- [폴더 선택]/[파일 선택]/받는 위치 [변경]: 상태가 `transferring`(방향 무관)이 아니고 스캔 중이 아닐 때만 활성.
+- 결과 요약의 [실패 목록]은 정방향은 `transfer_end.failures`, 역방향은 `Receiver` 결과의 전체 실패 목록을 보인다.
+
+**Android 내비게이션 추가(§4.1 표에 더함).**
+
+| 출발 | 동작 | 도착 | 방식 |
+|---|---|---|---|
+| A4(보내기 탭) | [폴더 선택] / [파일 선택] | SAF 선택 창 → A4 | — |
+| A4(보내기 탭) | [보내기] → `manifest_req` 받음 | A5(보내기) | push |
+| A4(보내기 탭) | [보내기] → `error RECV_*` | A4, 스낵바 | — |
+| A4(보내기 탭) | [보내기] → 10초 무응답 | A6(failed, `RECV_NO_RESPONSE`) | push |
+| A5(보내기) | 뒤로 / [취소] → 확인 | 취소 중 → A6(cancelled) | pushReplacement |
+| A5(보내기) | `transfer_end` 또는 세션 끊김 | A6 | pushReplacement |
+| A6(보내기) | [완료] | 세션이 살아 있으면 A4(보내기 탭), 아니면 A1 | pop / popUntil(first) |
+| A6(보내기) | [다시 시도] | 세션이 살아 있으면 A4(보내기 탭)로 돌아가 같은 소스로 `send()`를 호출(이후 흐름은 [보내기]와 같음), 아니면 A3(resume) | pop 후 `send()` / pushReplacement |
+| A4(수락 대기 중) | 뒤로 | "PC와 연결을 끊을까요?" 확인 → `closeOffer()` → `bye` → A1 | pop |
+
+- A4의 [가져오기 \| 보내기] 전환은 화면 상태일 뿐이고 연결에는 영향이 없다. 사용자가 A1·A2에서 새로 연결할 때는 `가져오기`가 기본이다. A6에서 [완료]로 돌아올 때와 §16.6 자동 재연결(선택 창 중 끊김) 뒤에는 직전 탭을 유지한다.
+- A4 보내기 탭 버튼 활성 조건:
+
+| 버튼 | 활성 조건 |
+|---|---|
+| [폴더 선택] / [파일 선택] | 수락 대기 중이 아니고 전송 중이 아님. 스캔 중에 다시 고르면 이전 스캔 결과는 버린다(세대 번호, §7.1) |
+| [보내기] | 연결 상태 `connected`, `sender.state == ready`, 수락 대기 중 아님, 전송 중 아님 |
+| 탭 전환 | 수락 대기 중이 아님 |
+- A4 [보내기] 활성 조건: 연결 상태 `connected`, `sender.state == ready`, 전송 중 아님. `sender.state == scanning`이면 카드에 `계산 중…`, `error`면 InfoBanner(error) "항목을 읽을 수 없습니다. 다시 선택하세요."
+- 전송 중(A5)에는 방향과 무관하게 앱바 메뉴의 설정·오류 보기를 숨긴다(기존 규칙).
+- 정방향 A4 PC 항목 카드: `kind == files`이면 제목 "선택한 파일 N개", 저장 경로 줄은 폴더명 없이 저장 위치 자체.
+
+**Android `ConnState`.** `transferring`일 때 컨트롤러 필드 `direction`(`pcToPhone`, `phoneToPc`)을 함께 둔다. 정방향의 기존 전이는 그대로다.
+
+### 17.8 로그 이벤트 추가(§11)
+
+| 이벤트 | 위치 | 레벨 | 데이터 |
+|---|---|---|---|
+| `share_selected` | 양쪽 | INFO | `{kind, files, bytes, excluded}`(경로는 DEBUG) |
+| `share_item_excluded` | 양쪽 | WARN | `{reason}`(`not_file`, `invalid_name`, `too_long`, `list_failed`, `excluded_name`, `unknown_size`) |
+| `send_offer` | A, W | INFO | `{kind, files, bytes}` |
+| `send_reject` | W | INFO | `{code}` |
+| `recv_begin` | W | INFO | `{kind, files, bytes}` |
+| `cancel_req` | A, W | INFO | — |
+| `unexpected_error` | W | WARN | `{code}` |
+| `transfer_end` | 양쪽 | INFO | 기존 필드 + `dir:"pc_to_phone"\|"phone_to_pc"` |
+
+### 17.9 디렉터리와 파일 변경 요약
+
+```
+packages/fd_core/lib/src/
+├─ protocol/messages.dart          # ShareKind, share_info.kind, SendOffer, CancelReq, transfer_end.failures
+├─ protocol/error_codes.dart       # RECV_BUSY, RECV_DIR_UNAVAILABLE, RECV_NO_RESPONSE, OFFER_EXPIRED
+├─ share/rel_path.dart             # validateWindowsRelPath, windowsSafeName, numberedName(공개)
+├─ transfer/file_source.dart       # FileSource.kind, 공용 읽기 함수
+├─ transfer/local_files_source.dart  (새 파일)
+├─ transfer/dest_store.dart        # useBaseAsRoot
+├─ transfer/local_dir_dest_store.dart  # §17.6 Windows 쓰기 규칙
+├─ transfer/sender.dart            # announceShareInfo
+└─ transfer/receiver.dart          # kind = files, failures 50개, 저장소 DEST_INVALID_PATH 처리
+app/lib/
+├─ ui/error_text.dart              # 새 코드 문구(§8)
+├─ common/settings_store.dart      # Windows receiveDir
+├─ windows/server_controller.dart  # selectFiles, receiveDir, send_offer/cancel_req, Receiver, direction
+├─ windows/main_screen.dart        # 보낼 항목·받는 위치·전송 카드(디자인 §7)
+├─ android/saf_channel.dart        # pickSourceTree, pickFiles, queryDoc, openRead, read, closeRead
+├─ android/saf_file_source.dart    (새 파일)
+├─ android/saf_dest_store.dart     # useBaseAsRoot
+├─ android/client_controller.dart  # sender, pickSendFolder/Files, send, cancelSend, direction
+└─ android/screens/{ready,transfer,result}_screen.dart  # 보내기 탭, 방향별 문구
+app/android/app/src/main/kotlin/com/folderdownload/app/SafPlugin.kt  # §17.5 메서드
+```
+
+새 패키지는 없다(`file_picker`의 `pickFiles`는 이미 있는 의존성). Android 권한도 늘지 않는다(SAF는 권한 선언이 필요 없음).
+
+### 17.10 테스트 가능성
+
+- fd_core 루프백(같은 프로세스, 실제 WebSocket): 역할을 바꿔 클라이언트 쪽 `Sender`(가짜 `FileSource`) → 서버 쪽 `Receiver`(`LocalDirDestStore`, 임시 폴더)로 kind = folder/files 각각 전체 복사, 동일 재전송 시 전부 건너뜀, `Receiver.cancel()` 경로, 세션 끊김 시 `.fdtmp-*` 없음을 확인할 수 있다.
+- `LocalFilesSource`(이름 겹침, 링크·디렉터리 제외), `validateWindowsRelPath`(예약 이름, 끝 점·공백), `transfer_end.failures` 50개 상한, `share_info.kind` 기본값, `send_offer`/`cancel_req` 직렬화는 단위 테스트로 확인한다.
+- `ServerController`의 `send_offer` 수락·거절(`RECV_BUSY`, `RECV_DIR_UNAVAILABLE`)과 받는 위치 기본값은 주입 가능한 받는 위치 경로(생성자 인자, 기본값 §17.4)로 테스트한다.
+- SAF 선택 창, `SafTreeSource`/`SafFilesSource`의 실제 읽기, Windows 파일 열기 창은 실기기 검증(⑰⑱)으로 확인한다. `SafTreeSource`/`SafFilesSource`는 채널을 흉내 내는 가짜를 주입할 수 있게 생성자 인자(기본값 실제 `SafChannel`)를 둔다.
+
+### 17.11 설계 검토 반영 세부 규칙 (2026-11-20)
+
+새 서브에이전트가 설계서만 읽고 지적한 22건(상 3, 중 11, 하 8)을 반영했다. 위 §17.2~§17.7 본문에 직접 고친 것 외의 규칙을 여기에 모은다. 번호는 다른 절에서 `§17.11-n`으로 가리킨다.
+
+**1. 전송 1개 규칙을 지키는 문(門).**
+- Android `Sender`는 `requireOffer: true`로 만든다. `openOffer()`부터 `closeOffer()`까지만 `manifest_req`를 받는다. 그 밖의 때 받은 `manifest_req`는 `error OFFER_EXPIRED`로 거절하고(세션 유지), `transfer_begin`/`file_req`/`file_hash_req`는 지금처럼 `shareId` 불일치로 `SHARE_CHANGED`가 된다.
+- Windows 정방향 `Sender`는 `blocked`가 참인 동안(역방향 수신 중) `manifest_req`와 `transfer_begin`을 `error RECV_BUSY`로 거절한다(세션 유지).
+- Android는 역방향 수락을 기다리거나 전송하는 동안 [가져오기]로 갈 수 없다(탭 전환 비활성, §17.7). 정방향 전송 중에는 A5가 화면을 덮으므로 [보내기]를 누를 수 없다.
+
+**2. 역방향 취소 시간 제한.**
+- `Receiver` 생성자 인자 `cancelGraceCloses`(기본 `true` = §7.4.3 그대로)를 더한다. `false`이면 `transfer_cancel` 뒤 5초 안에 `transfer_cancelled`가 오지 않아도 `bye`를 보내지 않고, 임시 파일을 지운 뒤 `transfer_end{cancelled}`를 보내고 끝낸다. Windows 역방향 수신은 `false`.
+- `Sender`는 `transfer_cancel`을 받으면 **진행 중인 해시 계산이 끝나기를 기다리지 않고** 1초 안에 `transfer_cancelled`를 보낸다. 늦게 끝난 해시 결과와 읽기 결과는 버리고 보내지 않는다. (`SafChannel.sha256`은 네이티브 호출 1회라 중간에 멈출 수 없으므로 결과를 버리는 방식으로 처리한다.)
+
+**3. 방향별 오류 문구.** `ui/error_text.dart`의 문구 함수에 `TransferDirection? direction` 인자를 더한다. 역방향(`phoneToPc`)에서 아래 코드는 §8 대신 이 문구를 쓴다(양쪽 화면 공통). 나머지 코드는 §8 그대로.
+
+| 코드 | 역방향 문구 |
+|---|---|
+| `SHARE_NONE` | 보낼 항목을 읽을 수 없습니다. 휴대폰에서 다시 선택하세요. |
+| `SHARE_CHANGED` | 보내는 중에 휴대폰의 항목이 바뀌었습니다. 다시 시도하세요. |
+| `DEST_NO_SPACE` | PC의 여유 공간이 부족합니다. |
+| `DEST_INVALID_PATH` | PC에서 쓸 수 없는 파일 이름입니다. |
+| `FILE_READ_FAILED` | 휴대폰에서 파일을 읽을 수 없습니다. |
+| `FILE_WRITE_FAILED` | PC에 파일을 저장할 수 없습니다. |
+
+- 받는 폴더(루트) 생성 실패는 `RECV_DIR_UNAVAILABLE` 하나로 통일한다. Windows는 `DEST_NO_PERMISSION`을 휴대폰에 보내지 않는다.
+- 새 코드 `OFFER_EXPIRED`는 §8 표에 있다.
+
+**4. 휴대폰 쪽 읽기 이상.**
+- `childDocs` 결과에 `virtual:bool`(`Document.FLAG_VIRTUAL_DOCUMENT`)을 더한다. `SafTreeSource`는 크기가 `-1`이거나 `virtual`인 파일을 제외한다(로그 사유 `unknown_size`, `virtual`). `queryDoc`에도 `virtual`을 더해 `SafFilesSource`가 같은 규칙을 쓴다.
+- `SafChannel.read`와 `SafChannel.sha256` 호출에는 Dart 쪽에서 30초 시간 제한을 둔다. 넘으면 그 파일을 `file_error FILE_READ_FAILED`로 처리하고 읽기 핸들을 닫는다(`closeRead`). 클라우드 문서처럼 읽기가 멈춘 경우 PC가 끝없이 기다리지 않게 한다.
+
+**5. 이름 겹침과 번호 규칙.**
+- `numberedName(String name, int n)`(fd_core `share/rel_path.dart`로 옮겨 공개): 확장자가 있으면 `stem (n).ext`, 확장자가 없거나 `.`으로 시작하는 이름이면 `name (n)`. 확장자는 마지막 `.` 뒤(§7.4.2와 같음).
+- 겹침 해소(`LocalFilesSource`, `SafFilesSource`, 그리고 `SafTreeSource`의 같은 폴더 안 형제들): 이름순으로 처리하며 이미 쓴 이름 집합(NFC 후 소문자)을 둔다. 겹치는 이름은 `n = 1, 2, …` 중 `numberedName(name, n)`이 **이미 쓴 이름에도, 아직 처리하지 않은 원래 이름에도 없는** 첫 번호로 바꾼다. 폴더 이름이 바뀌면 그 자손의 `p`도 바뀐 이름 아래로 만든다. Windows `scanDirectory`(§7.1)는 바꾸지 않는다(NTFS에서는 겹침이 생기지 않음).
+
+**6. 실패 목록 `failures`의 내용.** `p`는 매니페스트의 원래 상대경로(저장할 때 `(1)`이 붙었어도 원래 이름). 디렉터리가 실패하면 디렉터리 자신과 자손 파일을 각각 넣는다. 전체 중단(`DEST_NO_SPACE` 등)으로 처리하지 못한 항목은 넣지 않는다. 앞에서부터 50개.
+
+**7. Windows에서 쓸 수 있는 루트 이름.** `windowsSafeName(String? name)`(fd_core `rel_path.dart`): null이거나 비면 `Phone_Folder`. 금지 문자와 제어문자는 `_`로 바꾸고, 끝의 `.`과 공백을 지운다. 예약 이름(확장자가 붙은 경우 포함)이면 **앞에** `_`를 붙인다(`CON` → `_CON`, `nul.txt` → `_nul.txt`. Windows는 첫 `.` 앞부분으로 예약 여부를 판단하므로 끝에 붙이면 해결되지 않는다). 결과가 비면 `Phone_Folder`.
+
+**8. 선택 결과가 비었을 때.** kind = files이고 유효한 파일이 0개면(모두 제외 또는 재스캔 때 모두 사라짐) `ShareState.error`. 화면은 "항목을 읽을 수 없습니다. 다시 선택하세요."(Android) / InfoBanner(error) "보낼 파일을 읽을 수 없습니다. 다시 선택하세요."(Windows). kind = folder는 파일 0개여도 `ready`(빈 폴더 보내기 허용).
+
+**9. 값 검증.** 수신 측에서 kind = files 매니페스트에 `d:true`이거나 `/`가 든 엔트리가 오면 그 엔트리를 `DEST_INVALID_PATH` 실패로 처리한다. `send_offer.shareId`는 로그와 디버깅에만 쓰고 판정에는 쓰지 않는다(수신 측은 매니페스트의 `shareId`를 쓴다, §7.4.1).
+
+**10. 보낼 항목의 수명(Android).** 소스는 같은 PC(`deviceId` 같음)와의 재연결에서는 유지하고, 다른 PC에 연결하거나 앱을 다시 시작하면 비운다. 다시 묶을 때(rebind) 재스캔하지 않는다(어차피 `manifest_req` 때 재스캔).
+
+**11. 임시 파일 정리 대상 좁히기.** §7.4.2와 §17.6의 남은 임시 파일 정리는 이름이 정규식 `^\.fdtmp-\d+-[0-9a-f]{6}$`에 맞는 **파일**만 지운다. 사용자가 원래 가진 `.fdtmp-`로 시작하는 다른 이름은 지우지 않는다. 기존 SAF 정리(정방향)에도 같은 규칙을 적용한다.
+
+**12. 받은 파일의 출처 표시(MOTW, 결정 I15).** Windows는 역방향으로 받은 각 파일에 rename 직후 `<경로>:Zone.Identifier` 대체 데이터 스트림으로 `[ZoneTransfer]\r\nZoneId=3\r\n`을 쓴다. 실패(FAT/exFAT 등 ADS 미지원)는 무시하고 DEBUG 로그만 남긴다. 받은 실행 파일이 Windows SmartScreen 확인을 거치게 한다(§6.10).
+
+### 17.12 송수신 엔진 공개 API (fd_core)
+
+구현자는 이 시그니처를 기준으로 한다. 기존 코드와 이름이 다르면 이 절을 따른다. `// 새`로 표시한 것이 새로 더하는 것이다.
+
+```dart
+class Sender {
+  Sender({
+    void Function(ShareInfoMsg info)? onShareInfo,   // 스냅샷·상태가 바뀔 때
+    void Function()? onChanged,                      // 위 + 전송 상태가 바뀔 때
+    bool announceShareInfo = true,                   // 새. §17.5. false면 share_info를 세션에 보내지 않음
+    bool requireOffer = false,                       // 새. §17.11-1. true면 openOffer~closeOffer 사이에만 manifest_req 처리
+    void Function()? onManifestRequested,            // 새. manifest_req 처리를 시작할 때(Android: A5로 이동, 10초 타이머 해제)
+  });
+  ShareState get state;           // none | scanning | ready | error
+  bool get transferring;          // transfer_begin ~ transfer_end/취소/끊김
+  ScanResult? get scan;           // 마지막 스냅샷 {entries, files, dirs, bytes, excluded}
+  String? get shareId;
+  ShareInfoMsg get shareInfo;     // kind 포함
+  bool blocked;                   // 새. §17.11-1(Windows 역방향 수신 중 true)
+  void bind(SecureSession s);     // 세션 메시지 구독 시작. 이미 묶여 있으면 먼저 unbind
+  void unbind();                  // 구독 해제, 진행 중 송신 중단, ack 대기 해제, offer 닫음
+  Future<void> setSource(FileSource? source);  // 소스 교체 후 rescan
+  Future<void> rescan();          // 세대 번호로 늦은 결과 무시, 새 shareId
+  void openOffer();               // 새
+  void closeOffer();              // 새
+}
+
+class Receiver {
+  Receiver({
+    required SecureSession session,
+    required DestStore destStore,
+    required ConflictPolicy conflictPolicy,     // copy | overwrite
+    required ShareInfoMsg shareInfo,            // 루트 이름 기본값. 루트 처리 종류는 manifest_page.kind(§17.2-3)
+    void Function(TransferProgress p)? onProgress,   // 250 ms
+    Duration progressInterval = const Duration(milliseconds: 500), // progress 메시지 주기
+    bool cancelGraceCloses = true,              // 새. §17.11-2
+  });
+  Future<TransferResult> run();   // manifest_req부터 transfer_end까지. 세션 오류면 transfer_end 없이 failed(code)
+  void cancel();                  // §7.4.3. 두 번째 호출과 종료 후 호출은 무시
+}
+
+class TransferResult { TransferOutcome outcome; int ok, skipped, failed, totalBytes;
+  Duration duration; List<TransferFailure> failures; FdErrorCode? code; }
+class TransferFailure { String path; FdErrorCode code; int size; }   // path = 매니페스트 p
+
+String numberedName(String name, int n);       // 공개로 옮김. §17.11-5
+String windowsLongPath(String path);           // 260자 이상이면 \\?\ (UNC는 \\?\UNC\) 접두사
+bool validateWindowsRelPath(String rel);       // 새. §17.6
+String windowsSafeName(String? name);          // 새. §17.11-7
+```
+
+- `SecureSession.messages`는 여러 구독자를 허용하는 스트림이다. `Sender`, `Receiver`, 컨트롤러가 함께 구독한다.
+- Android `ClientController._onMessage`는 정방향의 `share_info`·`error` 처리에 더해 역방향용으로 다음을 처리한다: `ProgressMsg` → `progress` 갱신(지금도 있음), `TransferEnd` → §17.6 Android 6번, `ErrorMsg(RECV_BUSY | RECV_DIR_UNAVAILABLE)` → §17.6 Android 4번. `Sender`가 `TransferEnd`로 전송 상태를 푸는 것과 별개다.
+- Windows `ServerController._onSessionMessage`는 `SendOffer` → §17.6 Windows 1~3번, `CancelReq` → 5번을 더한다. 역방향 중 받은 `ErrorMsg`는 `Receiver`가 처리하고 컨트롤러는 무시한다. 정방향용 `ProgressMsg`/`TransferBegin`/`TransferEnd`는 역방향 중에는 오지 않는다(오면 §17.2-1에 따라 무시).
