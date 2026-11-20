@@ -777,9 +777,17 @@ void main() {
       shareInfo: sender.shareInfo,
     ).run().timeout(const Duration(seconds: 40));
 
+    // §7.4.4: doneBytes is processedBytes, so it can hit the total while the
+    // current file is not yet counted in doneFiles. Wait for the final
+    // message, which must match on both fields.
     final deadline = DateTime.now().add(const Duration(seconds: 2));
-    while (last?.doneBytes != result.totalBytes &&
-        DateTime.now().isBefore(deadline)) {
+    while (DateTime.now().isBefore(deadline)) {
+      final message = last;
+      if (message != null &&
+          message.doneBytes == result.totalBytes &&
+          message.doneFiles == result.ok + result.skipped + result.failed) {
+        break;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(result.outcome, TransferOutcome.completed, reason: '${result.code}');
