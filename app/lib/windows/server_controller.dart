@@ -20,12 +20,16 @@ class ServerController extends ChangeNotifier {
     required this.settings,
     required this.trusted,
     this.hostCandidates = netCandidates,
+    this.defaultReceiveDir,
   });
 
   final Identity identity;
   final WindowsSettingsStore settings;
   final TrustedDeviceStore trusted;
   final Future<List<String>> Function() hostCandidates;
+
+  /// §17.10: injectable default receive folder; null = the §17.4 value.
+  final String? Function()? defaultReceiveDir;
   final Sender sender = Sender();
 
   ServerState state = ServerState.starting;
@@ -77,6 +81,8 @@ class ServerController extends ChangeNotifier {
   String get receiveDir {
     final configured = settings.receiveDir;
     if (configured != null && configured.isNotEmpty) return configured;
+    final custom = defaultReceiveDir;
+    if (custom != null) return custom() ?? 'received';
     final home = Platform.environment['USERPROFILE'];
     if (home != null && home.isNotEmpty) {
       return '$home${Platform.pathSeparator}Downloads'
@@ -110,10 +116,6 @@ class ServerController extends ChangeNotifier {
     await trusted.load();
     deviceId = await identity.deviceId();
     publicKey = await identity.publicKey();
-    _supportReceiveDir = Platform.environment['USERPROFILE'] == null
-        ? '${(await getApplicationSupportDirectory()).path}'
-            '${Platform.pathSeparator}received'
-        : null;
     await refreshHosts();
     await _bind();
     sender.onChanged = () {
@@ -390,7 +392,7 @@ class ServerController extends ChangeNotifier {
       return;
     }
     _reverseActive = true;
-    final dir = receiveDir;
+    final dir = await _receiveDirForUse();
     if (!await _prepareReceiveDir(dir)) {
       _reverseActive = false;
       await _rejectOffer(FdErrorCode.RECV_DIR_UNAVAILABLE);
@@ -512,6 +514,23 @@ class ServerController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// §17.4: `getApplicationSupportDirectory()/received` when `USERPROFILE` is
+  /// missing. Resolved on demand so `start()` never needs the path_provider
+  /// channel (flutter_test has no implementation for it).
+  Future<String> _receiveDirForUse() async {
+    final needsFallback = defaultReceiveDir == null &&
+        Platform.environment['USERPROFILE'] == null &&
+        (settings.receiveDir?.isEmpty ?? true);
+    if (needsFallback) {
+      try {
+        final dir = await getApplicationSupportDirectory();
+        _supportReceiveDir = '${dir.path}${Platform.pathSeparator}received';
+        notifyListeners();
+      } catch (_) {}
+    }
+    return receiveDir;
+  }
+
   /// §17.4: create the folder and prove it is writable.
   Future<bool> _prepareReceiveDir(String path) async {
     try {
@@ -546,7 +565,7 @@ class ServerController extends ChangeNotifier {
   }
 
   Future<void> openReceiveDir() async {
-    final path = receiveDir;
+    final path = await _receiveDirForUse();
     try {
       await Directory(path).create(recursive: true);
       await Process.run('explorer.exe', [path]);

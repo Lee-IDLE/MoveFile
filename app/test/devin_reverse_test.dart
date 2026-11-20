@@ -23,6 +23,21 @@ Future<void> _wait(bool Function() ready) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('§17.10 the default receive folder is injectable', () {
+    final server = ServerController(
+      identity: Identity.generate(),
+      settings: WindowsSettingsStore(
+        JsonStore(File('${Directory.systemTemp.path}/fd_dev_inj_settings.json')),
+      ),
+      trusted: TrustedDeviceStore(
+        JsonStore(File('${Directory.systemTemp.path}/fd_dev_inj_trusted.json')),
+      ),
+      defaultReceiveDir: () => '${Directory.systemTemp.path}/injected',
+    );
+    addTearDown(server.dispose);
+    expect(server.receiveDir, '${Directory.systemTemp.path}/injected');
+  });
+
   test('§17.6 phone → PC offer is received into the receive folder', () async {
     final dir = await Directory.systemTemp.createTemp('fd_dev_win_');
     final receive = Directory('${dir.path}/received');
