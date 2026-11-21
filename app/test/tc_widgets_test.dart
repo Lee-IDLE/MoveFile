@@ -143,7 +143,12 @@ void main() {
     await _pump(tester, ReadyScreen(controller: controller));
     await tester.runAsync(() async {
       await tester.tap(find.text('저장 위치 선택'));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // pickStorage awaits settings.save() (real file I/O) before it reads the
+      // free space, so a fixed delay is too short on a slow runner.
+      final deadline = DateTime.now().add(const Duration(seconds: 8));
+      while (controller.freeBytes == null && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
     });
     await tester.pumpAndSettle();
     expect(find.text('내장 저장공간/Pictures'), findsWidgets);
