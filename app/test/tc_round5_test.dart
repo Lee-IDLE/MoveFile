@@ -65,6 +65,16 @@ Future<void> _wait(bool Function() ready, String why) async {
   }
 }
 
+/// A real phone sends nothing but its auth until the PC answers AuthOk and the
+/// first ShareInfo; sending earlier races the server's post-auth emitShareInfo,
+/// whose _syncState can undo a transferring state set by an early TransferBegin.
+Future<void> _authenticated(SecureSession session, AuthMsg auth) async {
+  final inbox = <Message>[];
+  session.messages.listen(inbox.add);
+  await session.send(auth);
+  await _wait(() => inbox.any((m) => m is ShareInfoMsg), 'PC did not finish auth (AuthOk + ShareInfo)');
+}
+
 Future<ServerController> _listening(Directory dir) async {
   ServerController? last;
   for (var attempt = 0; attempt < 8; attempt++) {
@@ -196,11 +206,14 @@ void main() {
         identity: phone,
         serverStaticPub: live.publicKey,
       );
-      await session.send(AuthMsg(
-        mode: 'pair',
-        token: Uint8List.fromList(live.token!),
-        deviceName: 'Pixel 8',
-      ));
+      await _authenticated(
+        session,
+        AuthMsg(
+          mode: 'pair',
+          token: Uint8List.fromList(live.token!),
+          deviceName: 'Pixel 8',
+        ),
+      );
       await _wait(() => live.state == ServerState.connected, 'server did not connect while hidden');
     });
     await tester.pump();
@@ -364,11 +377,14 @@ void main() {
         identity: phone,
         serverStaticPub: live.publicKey,
       );
-      await session.send(AuthMsg(
-        mode: 'pair',
-        token: Uint8List.fromList(live.token!),
-        deviceName: 'Pixel 8',
-      ));
+      await _authenticated(
+        session,
+        AuthMsg(
+          mode: 'pair',
+          token: Uint8List.fromList(live.token!),
+          deviceName: 'Pixel 8',
+        ),
+      );
       await _wait(() => live.state == ServerState.connected, 'pair did not connect');
       await session.send(const TransferBegin(shareId: 'none', files: 2, bytes: 100));
       await _wait(() => live.state == ServerState.transferring, 'transfer did not start');
