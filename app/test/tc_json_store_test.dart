@@ -38,4 +38,30 @@ void main() {
     expect(settings.conflictPolicy, ConflictPolicy.copy);
     expect(settings.lastTreeLabel, 'Pictures');
   });
+
+  test('overlapping writes to one store are applied in call order', () async {
+    final dir = await Directory.systemTemp.createTemp('fd_json_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = JsonStore(File('${dir.path}/a.json'));
+
+    // 페어링 저장(upsert)과 해제(remove)처럼 await 없이 겹치는 쓰기.
+    final writes = <Future<void>>[
+      for (var i = 0; i < 20; i++) store.write({'version': 1, 'n': i}),
+    ];
+    await Future.wait(writes);
+
+    expect(store.read()!['n'], 19);
+    expect(File('${dir.path}/a.json.tmp').existsSync(), isFalse);
+  });
+
+  test('a failed write does not block the writes queued after it', () async {
+    final dir = await Directory.systemTemp.createTemp('fd_json_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = JsonStore(File('${dir.path}/missing/a.json'));
+
+    await expectLater(store.write({'version': 1}), throwsA(isA<FileSystemException>()));
+    await Directory('${dir.path}/missing').create();
+    await store.write({'version': 1, 'ok': true});
+    expect(jsonDecode(File('${dir.path}/missing/a.json').readAsStringSync())['ok'], isTrue);
+  });
 }
