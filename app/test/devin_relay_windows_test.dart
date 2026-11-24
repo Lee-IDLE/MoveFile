@@ -65,6 +65,19 @@ Future<void> _wait(bool Function() ready, String reason) async {
   }
 }
 
+/// Windows can still hold a handle for a moment (relay sockets, atomic JSON
+/// writes), so the recursive delete may fail with errno 32. Retry briefly.
+Future<void> _deleteTemp(Directory dir) async {
+  for (var i = 0; i < 20; i++) {
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 void main() {
   final clients = List<HttpClient>.generate(8, (_) => HttpClient());
   var next = 0;
@@ -74,7 +87,7 @@ void main() {
   test('§18.5.4 remote pairing needs approval, then resumes over the relay',
       () async {
     final dir = await Directory.systemTemp.createTemp('fd-relay-e2e');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => _deleteTemp(dir));
     final relay = await _FakeRelay.start();
     addTearDown(relay.close);
 
@@ -163,7 +176,7 @@ void main() {
 
   test('§18.5.2 a trusted room accepts only resume for its own device', () async {
     final dir = await Directory.systemTemp.createTemp('fd-relay-trusted');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => _deleteTemp(dir));
     final relay = await _FakeRelay.start();
     addTearDown(relay.close);
 

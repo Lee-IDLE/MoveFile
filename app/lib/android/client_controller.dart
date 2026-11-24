@@ -125,6 +125,7 @@ class ClientController extends ChangeNotifier {
   String _deviceName = 'Android';
   String? _sourceDeviceId;
   bool _initialized = false;
+  bool _disposed = false;
   bool _crashBannerDismissed = false;
   bool _pickerOpen = false;
   RelayTransport? _relayTransport;
@@ -193,6 +194,11 @@ class ClientController extends ChangeNotifier {
   Future<void> connectPair(PairUri pair) async {
     lastPair = pair;
     lastHost = null;
+    // §18.7: a v=1 QR ends as PROTO_VERSION without trying LAN or the relay.
+    if (pair.version != kProtocolVersion) {
+      _fail(FdErrorCode.PROTO_VERSION);
+      return;
+    }
     await _dropSourceFor(pair.deviceId);
     await _connect(
       hosts: pair.hosts,
@@ -293,7 +299,10 @@ class ClientController extends ChangeNotifier {
         token: token,
         deadline: deadline,
       );
-      if (failed == null) return;
+      if (failed == null) {
+        _finishConnect(ConnRoute.lan);
+        return;
+      }
       FdLog.warn('client', 'connect_fail', {
         'mode': mode,
         'stage': failed.stage,
@@ -642,10 +651,6 @@ class ClientController extends ChangeNotifier {
       );
     }
     if (info != null) shareInfo = info;
-    if (!relay && state != ConnState.failed) {
-      state = ConnState.connected;
-      notifyListeners();
-    }
     return null;
   }
 
@@ -881,9 +886,17 @@ class ClientController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _sendEndTimer?.cancel();
     sender.unbind();
     super.dispose();
+  }
+
+  /// A session can close after the screen is gone; that must not throw.
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
   }
 
   Future<void> pickStorage() async {

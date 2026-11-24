@@ -49,9 +49,17 @@ class Client {
   }
 }
 
+// The deploy limits connects to 30/60 s per IP, so each socket here needs its
+// own address; the tc_ suite shares the default key and would otherwise 429.
+let nextIp = 0;
+
 async function connect(room: string, role: 'host' | 'guest'): Promise<Client> {
+  nextIp++;
   const response = await SELF.fetch(`http://relay/v1/room/${room}?role=${role}`, {
-    headers: { Upgrade: 'websocket' },
+    headers: {
+      Upgrade: 'websocket',
+      'cf-connecting-ip': `10.${nextIp >> 16}.${(nextIp >> 8) & 255}.${nextIp & 255}`,
+    },
   });
   expect(response.status).toBe(101);
   return new Client(response.webSocket!);

@@ -45,12 +45,18 @@ class ServerController extends ChangeNotifier {
     this.relayHub,
     this.relayBaseUrl = kRelayBaseUrl,
     this.relayConnect,
-  });
+    Zone? zone,
+  }) : _zone = zone ?? Zone.current;
 
   final Identity identity;
   final WindowsSettingsStore settings;
   final TrustedDeviceStore trusted;
   final Future<List<String>> Function() hostCandidates;
+
+  /// §18.5.5: revoke closes a socket after the tap. That work must not inherit
+  /// the caller's zone — a widget test's fake-async zone never runs the io
+  /// timers, so the close would strand. Production passes the app zone.
+  final Zone _zone;
 
   /// §17.10: injectable default receive folder; null = the §17.4 value.
   final String? Function()? defaultReceiveDir;
@@ -511,6 +517,12 @@ class ServerController extends ChangeNotifier {
       }
       _newToken();
     } else if (isPair) {
+      // §18.16-12: the token is locked by an open remote approval, so a LAN
+      // pair with it is rejected and the first window stays open.
+      if (_approvalPending) {
+        await _reject(session, FdErrorCode.AUTH_TOKEN_INVALID, 4001);
+        return;
+      }
       final presented = message.token;
       final currentToken = token;
       final valid = presented != null &&
@@ -931,8 +943,15 @@ class ServerController extends ChangeNotifier {
     });
   }
 
-  Future<void> revokeDevice(String deviceId) async {
-    await trusted.remove(deviceId);
+  Future<void> revokeDevice(String deviceId) {
+    // §18.5.5: the card drops the device on the next frame; the write and the
+    // socket close finish later. `remove` empties the list synchronously.
+    final removal = _zone.run(() => trusted.remove(deviceId));
+    notifyListeners();
+    return _zone.run(() => _revokeNow(deviceId, removal));
+  }
+
+  Future<void> _revokeNow(String deviceId, Future<void> removal) async {
     // Stop reconnecting first, but let the active socket carry AUTH_REVOKED.
     relayHub?.revoke(deviceId, closeSocket: false);
     final session = _session;
@@ -942,6 +961,7 @@ class ServerController extends ChangeNotifier {
       } catch (_) {}
       await session.close(code: 4004);
     }
+    await removal;
     notifyListeners();
   }
 

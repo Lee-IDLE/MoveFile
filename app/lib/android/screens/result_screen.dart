@@ -7,6 +7,7 @@ import '../../ui/theme.dart';
 import '../../ui/widgets/key_value_row.dart';
 import '../client_controller.dart';
 import 'connecting_screen.dart';
+import 'mobile_data_confirm.dart';
 import 'transfer_screen.dart';
 
 class ResultScreen extends StatelessWidget {
@@ -177,8 +178,15 @@ class ResultScreen extends StatelessWidget {
     }
   }
 
-  void _retry(BuildContext context) {
-    if (controller.direction == TransferDirection.phoneToPc) {
+  Future<void> _retry(BuildContext context) async {
+    final send = controller.direction == TransferDirection.phoneToPc;
+    // §18.6.1: A6 asks the same mobile-data question as [가져오기]/[보내기].
+    final bytes = send
+        ? controller.sender.shareInfo.bytes
+        : (controller.shareInfo?.bytes ?? 0);
+    if (!await confirmMobileData(context, controller, bytes)) return;
+    if (!context.mounted) return;
+    if (send) {
       if (controller.sessionAlive) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(

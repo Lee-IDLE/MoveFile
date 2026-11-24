@@ -11,6 +11,7 @@ class PairUri {
     required this.token,
     required this.port,
     required this.hosts,
+    this.version = 2,
   });
 
   final String deviceId;
@@ -19,8 +20,9 @@ class PairUri {
   final Uint8List token;
   final int port;
   final List<String> hosts;
+  final int version;
 
-  String encode() => 'fd1://pair?v=2'
+  String encode() => 'fd1://pair?v=$version'
       '&id=$deviceId'
       '&n=${Uri.encodeComponent(name)}'
       '&k=${b64urlEncode(publicKey)}'
@@ -75,6 +77,7 @@ class PairUri {
       token: token,
       port: port,
       hosts: hosts,
+      version: q['v'] == '1' ? 1 : 2,
     );
   }
 
