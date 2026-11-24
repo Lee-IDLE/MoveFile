@@ -246,3 +246,145 @@
 - **TC-161 (L2)** 역방향으로 받은 파일에 `:Zone.Identifier`(ZoneId=3)가 있음(Windows에서만 실행, ADS 미지원이면 건너뜀)(§17.11-12).
 - **TC-162 (L1)** 로그 이벤트 `share_selected`, `send_offer`, `send_reject`, `recv_begin`, `cancel_req`, `transfer_end.dir`. INFO 이상에 경로·URI가 없음.
 - 검증 이관: Windows 파일 열기 창과 폴더 선택 창, SAF 트리·파일 선택 창, 실제 폰 파일 읽기, 실제 WiFi 끊김, PC 쪽 실제 파일 확인(⑭~㉒ 실기기 전체).
+
+## 10. 2차 중계 테스트 (2026-11-24, 설계서 §18, 결정 J1~J23)
+
+①~㉒의 기존 TC는 회귀 테스트로 계속 실행한다. 단, 설계서 §18.0이 의도적으로 바꾼 것은 **테스트 담당이 기대값을 고친다**(구현 담당은 테스트를 고치지 않는다, 결정 F1):
+- 프로토콜 버전 1 → 2(`hello.v`, `hello_ack.v`, QR `v`). TC-01·TC-02의 `v` 기대값.
+- 감시 15초 → 13초, 확인 간격 1초 → 500 ms(§18.8). ⑥·⑲ 관련 TC의 시간 기대값.
+- `CONN_LOST`, `PROTO_VERSION` 문구(§18.9).
+- ⑦ TC-60~TC-63: **중계 기능이 꺼진 빌드**(`kRelayBaseUrl == ''`)에서만 1차 판정이 나와야 한다. 켜진 경우는 TC-2xx로 대체.
+- 기존 테스트 기대값을 고칠 때는 **검사 조건이 설계서보다 느슨해지지 않게** 한다(보완 재테스트 감사 규칙).
+
+### 10.1 테스트 계층 추가
+
+| 계층 | 도구 | 위치 | 대상 |
+|---|---|---|---|
+| L1 | `dart test` | `packages/fd_core/test/` | 방 ID, 확인 코드, `RelayTransport` 걸러내기, `connectRelay` 응답 → 오류 코드, 로그 방 ID 치환, v2 판정 |
+| L2 | `dart test` | `packages/fd_core/test/` + 테스트 지원 **가짜 중계** | 같은 프로세스에서 host ↔ 가짜 중계 ↔ guest. 핸드셰이크·인증·정/역방향 전송·교체·전파 |
+| L3 | `flutter test` | `app/test/` | `RelayHub` 상태·재시도·동시 접속 수, `ServerController` 방 종류별 인증·승인 절차, Android 연결 절차·시간 예산·오류 매핑, W1/W2/A3/A4 표시, 모바일 데이터 확인 |
+| L5 Worker | `vitest` + `@cloudflare/vitest-pool-workers` | `relay/test/` | Worker·DO 규칙(§18.3), 금지 패턴, `wrangler.toml` |
+
+- **가짜 중계**(`packages/fd_core/test/support/fake_relay.dart`, 테스트 담당 작성): `HttpServer` + `WebSocketTransformer`로 설계서 §18.3.2(400/404/426, `x-fd-error` 응답을 설정으로 강제 가능)와 §18.3.3(ready/peer_joined, role 교체 4101·4102, retired, 1009, 4103, close code 전파)을 그대로 구현한다. Worker 구현 코드를 보지 않고 설계서만으로 만든다.
+- 전체 실행 스크립트 `tool/test_all.sh`에 `relay` 단계(`npm ci` → `tsc --noEmit` → `vitest run --max-workers=1 --no-isolate`)를 더한다.
+
+### 10.2 필수 통과 ↔ TC 매핑
+
+| 필수 통과 | 스크립트 TC | 검증 이관(사유) |
+|---|---|---|
+| ㉓ 다른 망에서 신뢰 기기로 연결 | TC-200~TC-207 | 실제 모바일 데이터 + 배포된 Worker |
+| ㉔ 중계로 PC → 휴대폰 | TC-210, TC-211 | SAF 실제 쓰기, 확인 창 실기기 |
+| ㉕ 중계로 휴대폰 → PC | TC-212 | SAF 실제 읽기 |
+| ㉖ 다른 망에서 첫 페어링 | TC-220~TC-228 | 실제 카메라 스캔 + PC 창 |
+| ㉗ 중계 전송 중 끊김 | TC-230~TC-233 | 실제 망 차단 |
+| ㉘ 연결 불가 안내 | TC-240~TC-244 | 실제 인터넷 끊김·PC 앱 종료 |
+| ㉙ 같은 망이면 직접 | TC-245, TC-246 | 실제 같은 WiFi |
+| ㉚ 신뢰 해제 후 중계 차단 | TC-247, TC-248 | 실기기 |
+| ㉛ 버전 불일치 안내 | TC-250~TC-253 | — (테스트 판정) |
+| ㉜ 중계 한도 초과 안내 | TC-255~TC-257 | — (테스트 판정) |
+| ㉝ 중계 서버 보안 규칙 | TC-260~TC-272 | — (테스트 판정) |
+| ⑥⑲ 회귀(감시 13초) | TC-280~TC-282 | 실제 망 차단 |
+| ⑪ 회귀(QR 없이 재연결) | 기존 ⑪ TC + TC-283 | 실기기 |
+| 로그·보안 공통 | TC-290~TC-293 | — |
+
+### 10.3 테스트 케이스
+
+#### ㉓ 신뢰 기기 원격 연결
+
+- **TC-200 (L1)** `trustedRoomId`: A(sA_priv, sW_pub)와 W(sW_priv, sA_pub)가 같은 값. 43자, 정규식 `^[A-Za-z0-9_-]{43}$`. 다른 키쌍이면 다른 값. 전부 0인 DH 결과(저차수 공개키) → `PROTO_BAD_FRAME`.
+- **TC-201 (L1)** `pairRoomId(token)`: 같은 토큰은 같은 값, 다른 토큰은 다른 값, `trustedRoomId`와 salt·info가 달라 겹치지 않음(같은 32B 입력을 넣어도 다름).
+- **TC-202 (L1)** `RelayTransport`: 텍스트 `{"relay":"peer_joined"}`는 `events`로만, `hello` JSON·바이너리는 `incoming`으로만. 모르는 `relay` 값은 버림. `connectRelay`는 `ready`를 받은 뒤 반환하고 `peerPresent`가 `ready.peer`와 같다.
+- **TC-203 (L1)** `connectRelay` 업그레이드 요청: 헤더 `Sec-WebSocket-Version: 13`, 키 있음, `Sec-WebSocket-Extensions` 없음, URL `https://…/v1/room/<id>?role=guest`(ws면 http). `Sec-WebSocket-Accept` 불일치 → `RELAY_UNAVAILABLE`. 101 뒤 10초 안에 `ready` 없음 → `RELAY_UNAVAILABLE`.
+- **TC-204 (L2)** 가짜 중계에서 host(Windows 측 `_acceptTransport` 경로 또는 `SecureSession.accept`)와 guest(`SecureSession.connect`) resume → `auth_ok`, `share_info` 수신. 세션 `route == relay`.
+- **TC-205 (L3)** Android 연결 절차: LAN 후보 모두 소켓 실패(가짜) → 중계 접속 → 연결. A3 문구가 "PC에 연결하는 중…" → "중계 서버로 연결하는 중…" 순서. 결과 `route == relay`, A4에 `중계로 연결됨` 줄. `auth_ok.hosts`가 저장된 hosts가 됨(§18.6).
+- **TC-206 (L3)** LAN 경로 실패 정의(§18.6): 업그레이드 실패, LAN 인증 5초 초과, `AUTH_KEY_MISMATCH` 각각 → 중계로 넘어감. 반면 `AUTH_UNKNOWN_DEVICE`/`SESSION_BUSY`(서버가 보낸 error) → 넘어가지 않고 그 코드.
+- **TC-207 (L3)** `RelayHub`: 신뢰 기기 N개 → 링크 N개 + pair 1개. `connecting` 동시 최대 4개. `ready.peer=false` → `waiting`, `peer_joined` → 세션 시작 → `inSession`. 세션 종료 → 1초 뒤 재접속, 4102 종료 → 0초 뒤 재접속. 오류 → 2·4·8…60초 백오프(가짜 시계). 망 변경 신호 → `offline`/`connecting`/`waiting` 링크 즉시 재접속, `inSession`은 유지. 중계 기능 꺼짐 → `RelayHub` 없음.
+
+#### ㉔㉕ 중계로 전송
+
+- **TC-210 (L2)** 가짜 중계 위 정방향: 하위 폴더·빈 폴더·0B·한글 이름 → 상대경로 집합·크기·SHA-256 일치. 청크는 256 KiB 이하(§18.7), 메시지 1 MiB 이하.
+- **TC-211 (L3)** 모바일 데이터 확인: `route == relay` && `isOnMobileData() == true` → [가져오기]/[보내기]에 확인 창(제목 "모바일 데이터 사용", 본문에 §5 형식 용량). [취소] → 전송 시작 안 함. [계속] → 시작. WiFi이거나 `route == lan`이면 창 없음. A6 [다시 시도]도 같은 규칙.
+- **TC-212 (L2)** 가짜 중계 위 역방향: 폴더 1개, 파일 3개 각각 → PC 받는 위치(`LocalDirDestStore`)에 같은 구조, 해시 일치.
+
+#### ㉖ 원격 첫 페어링
+
+- **TC-220 (L2)** pair 방 세션: `auth{pair, token}` → `pair_pending{timeoutSec:30}` → 승인 콜백 allow → `auth_ok`, 신뢰 목록 추가, 토큰 교체, 그 기기 trusted 링크 생성.
+- **TC-221 (L2)** reject → `error PAIR_REJECTED` + close 4001, 신뢰 목록 불변, 토큰 교체. Android 결과 `PAIR_REJECTED`.
+- **TC-222 (L2)** 무응답 30초(주입한 짧은 시간) → `error PAIR_TIMEOUT` + 4001, 토큰 교체. Android는 `pair_pending` 뒤 인증 대기를 35초(주입값)로 늘리고, 그 시간이 지나면 `PAIR_TIMEOUT`.
+- **TC-223 (L2)** 승인 대기 중 guest 끊김 → 승인 요청 취소(창 닫힘), 토큰 교체, W1 배너 없음.
+- **TC-224 (L2)** 승인 대기 중 같은 토큰으로 두 번째 pair → `AUTH_TOKEN_INVALID`. 대기 중에도 Windows 인증 10초 타이머로 닫히지 않음.
+- **TC-225 (L2)** 다른 기기와 세션 중에 원격 pair → 창 없이 `SESSION_BUSY` + 4003, 토큰 유지. 승인 대기 중 다른 기기가 활성화된 뒤 allow → 등록 없이 `SESSION_BUSY`, 토큰 교체.
+- **TC-226 (L1)** 확인 코드: 양쪽 `SecureSession.transcriptHash`가 같고 `confirmCode`(4자리 0 채움)가 같다. 계산식이 §18.5.4-2와 같다(알려진 벡터 1개 이상).
+- **TC-227 (L3)** W2 창: 기기 이름, 확인 코드 4자리, 남은 초가 1초마다 줄어듦, 0이면 거부. 첫 포커스 [거부]. 바깥 클릭·Esc로 닫히지 않음. 대기 중 W1 QR 불투명도 0.3 + "연결 요청을 확인하는 중입니다". A3에 "PC 화면에서 [허용]을 눌러 주세요"와 같은 확인 코드.
+- **TC-228 (L3)** pair 링크 수명: 토큰 교체 때 `inSession` 링크는 유지되고 세션이 끝나면 재접속하지 않음. 새 토큰 링크는 즉시 생성. LAN 페어링으로 토큰이 바뀔 때도 같음. trusted 방에 `auth{pair}` → `AUTH_TOKEN_INVALID`, pair 방에 `auth{resume}` → `AUTH_TOKEN_INVALID`, trusted 방에 다른 기기의 resume → `AUTH_UNKNOWN_DEVICE`.
+
+#### ㉗ 중계 끊김
+
+- **TC-230 (L2)** 중계 전송 중 guest 소켓을 응답 없이 멈춤(가짜 중계가 guest 쪽 전달을 중단) → host 감시 13초(주입 시 비율 유지) 안에 `CONN_LOST`, 수신 측 `.fdtmp-*` 없음.
+- **TC-231 (L2)** guest가 1006으로 끊김 → 가짜 중계가 host를 4104로 닫음 → host `CONN_LOST` 즉시(감시 대기 없음).
+- **TC-232 (L2)** 같은 guest가 다시 접속(role 교체) → 옛 guest 4101, host 4102 → host 즉시 재접속 → 새 guest의 3초 대기 안에 세션 성립(§16.3-6, §18.3.3). 다시 같은 폴더를 가져오면 받은 파일은 건너뜀.
+- **TC-233 (L3)** 인증 뒤 close code 해석(§18.4.3): 1000 → 정상 종료(전송 중이면 `CONN_LOST`), 4000~4005 → §5.2 표, 4101/4102/4103/4104/1009 → `CONN_LOST`. 화면 문구는 새 `CONN_LOST` 문구.
+
+#### ㉘ 연결 불가 안내
+
+- **TC-240 (L1)** `connectRelay` 실패 매핑(§18.4.4, `httpClientFactory` 주입): DNS 실패·소켓 실패·`HandshakeException` → `NET_NO_INTERNET`. 503+`quota`, 429/503 헤더 없음 → `RELAY_QUOTA`. 429+`rate_limited`, 503+`unavailable`, 500, 업그레이드 검증 실패, 시간 초과 → `RELAY_UNAVAILABLE`. 로그 `relay_fail{stage}`가 `dns|socket|tls|http|upgrade|timeout` 중 맞는 값.
+- **TC-241 (L3)** 방에 host 없음: `peerPresent=false`, 3초 안에 `peer_joined` 없음 → `NET_PC_OFFLINE`, guest 소켓 close 1000.
+- **TC-242 (L3)** 인증 전 close 해석(§18.4.3 둘째 표): 4102·4104·1000·1001·핸드셰이크 시간 초과 → `NET_PC_OFFLINE`, 4101 → `CONN_LOST`, 4103·1009 → `PROTO_BAD_FRAME`, 4001~4005 → §5.2.
+- **TC-243 (L3)** 전체 30초 타이머(주입): 단계가 계속 늦으면 `NET_PC_OFFLINE`으로 끝나고 열린 소켓을 모두 닫음. 승인 대기 동안은 타이머가 멈춤. 중계 기능이 켜져 있으면 §16.3-4 자동 재시도를 하지 않음.
+- **TC-244 (L3)** A3 문구: `NET_NO_INTERNET`, `NET_PC_OFFLINE`, `RELAY_UNAVAILABLE`, `RELAY_QUOTA`, `PAIR_REJECTED`, `PAIR_TIMEOUT`이 디자인 §8.4 문구 그대로. 화면에 코드 이름 없음. 중계 기능이 켜진 빌드에서는 `NET_DIFFERENT_NETWORK`/`NET_NO_WIFI`가 나오지 않음.
+
+#### ㉙ 같은 망 직접, ㉚ 신뢰 해제
+
+- **TC-245 (L2/L3)** LAN 성공 시 중계 접속을 시도하지 않음(`connectRelayFn` 호출 0회), `route == lan`, A4에 `중계로 연결됨` 없음, W1 `직접` 배지.
+- **TC-246 (L3)** W1 상단 배지: 연결 시에만 `직접`/`중계`, 대기·끊김에는 없음.
+- **TC-247 (L3)** W1 신뢰 해제 → 그 기기 링크 close 1000, 재접속 안 함, 카드에서 즉시 사라짐. 연결 중이었으면 `error AUTH_REVOKED` + 4004가 guest에 그대로 전달(가짜 중계).
+- **TC-248 (L2)** 해제 뒤 guest가 trusted 방에 접속 → host 없음 → `NET_PC_OFFLINE`. 같은 망 resume → `AUTH_UNKNOWN_DEVICE`.
+
+#### ㉛ 버전 불일치
+
+- **TC-250 (L2)** Windows가 `hello.v=1` 수신 → `hello_err PROTO_VERSION` + 4002, W1 InfoBanner(warning) §18.16-3 문구 10초(같은 배너 재발생 시 시간만 다시 셈). LAN·중계 모두.
+- **TC-251 (L2)** Android가 `hello_ack.v=1` 또는 `hello_err PROTO_VERSION` 수신 → `PROTO_VERSION`, A3 문구 "앱 버전이 맞지 않습니다. 상대 기기의 앱을 최신 버전으로 업데이트하세요."
+- **TC-252 (L1/L3)** QR `v=1` → A3 `PROTO_VERSION` 문구(`QR_INVALID` 아님). `v=3` 또는 없음 → `QR_INVALID`. 생성 QR은 `fd1://pair?v=2&…`.
+- **TC-253 (L2)** v2 ↔ v2는 정상(회귀).
+
+#### ㉜ 한도 초과
+
+- **TC-255 (L1/L3)** 중계 접속 응답 503+`quota` → Android A3 `RELAY_QUOTA` 문구. Windows 링크 상태 `quota`, 카드 `원격 대기 안 됨 · 오늘 중계 사용량을 모두 썼습니다`.
+- **TC-256 (L3)** `quota` 재시도 시각 = min(다음 00:00 UTC + 1분, 지금 + 1시간)(가짜 시계).
+- **TC-257 (L5)** `relayErrorResponse(e)`: 메시지에 `exceeded`가 있으면 503 `x-fd-error: quota`, 아니면 503 `unavailable`. 본문 빈 문자열.
+
+#### ㉝ 중계 서버 규칙 (L5, Worker 구현 본문을 보지 않고 설계서 기준)
+
+- **TC-260** `GET /v1/health` → 200 `ok`. 그 밖 경로·메서드 → 404.
+- **TC-261** `/v1/room/<42자>`, 43자에 금지 문자, `role` 없음·`role=admin` → 400. 업그레이드 헤더 없음 → 426.
+- **TC-262** host·guest 접속 → 각자 `{"relay":"ready","peer":…}`(먼저 온 쪽 false, 나중 쪽 true), 먼저 온 쪽에 `{"relay":"peer_joined"}`.
+- **TC-263** 텍스트·바이너리 메시지를 종류와 바이트 그대로 상대에 전달(양방향).
+- **TC-264** 1,048,576 B 메시지는 전달, 1,048,577 B → 보낸 소켓 close 1009.
+- **TC-265** 상대 없는 방에서 메시지 → close 4103.
+- **TC-266** 같은 role 재접속 → 옛 소켓 4101, 반대 role 4102. 이후 새 소켓 ↔ 새로 들어온 상대 정상 전달. 옛 소켓의 close 처리 때문에 새 소켓이 끊기지 않음(retired).
+- **TC-267** close code 전파: 한쪽이 1000·4000·4001·4002·4003·4004·4005로 닫으면 상대가 같은 code로 닫힘. 1001·코드 없음 → 상대 4104.
+- **TC-268** 속도 제한: 바인딩 가짜로 `success:false` → 429 `x-fd-error: rate_limited`. 바인딩이 없으면 통과.
+- **TC-269** hibernation 뒤에도 규칙 유지: `evictDurableObject`(또는 동등 기능) 후 메시지 전달·4101/4102·전파가 그대로 동작(태그·attachment로 복원).
+- **TC-270** 소스 금지 패턴(설계서 §18.16-9 목록)이 `relay/src/**/*.ts`에 없음.
+- **TC-271** `wrangler.toml`: 관측성 3개 값이 꺼짐, DO 바인딩 `ROOM`/`Room`, `new_sqlite_classes = ["Room"]`, `[[ratelimits]] CONNECT_LIMIT` limit 30 period 60.
+- **TC-272** `npx tsc --noEmit` 통과.
+
+#### 회귀
+
+- **TC-280 (L1)** `SecureSession` 감시: 마지막 프레임 후 13초(주입 시 같은 비율) 지나면 `CONN_LOST`, 확인 간격 500 ms라 감지 지연이 0.5초 이내. 12.5초에는 아직 살아 있음.
+- **TC-281 (L3)** W1: 감시 만료 → 같은 `pump()` 안에 전송 카드 "전송 실패" + 새 `CONN_LOST` 문구(§16.4, §18.8). 상단은 "대기 중".
+- **TC-282 (L2)** LAN 전송 중 끊김(⑥⑲) 기존 TC들이 새 시간·문구로 통과.
+- **TC-283 (L3)** 중계 기능 켜진 빌드에서 신뢰 PC 재연결(⑪): LAN이 되면 10초 안에 연결되고 중계를 시도하지 않음. LAN이 안 되면 중계로 넘어감.
+
+#### 로그·보안 공통
+
+- **TC-290 (L1)** 로그 방 ID 치환: `/v1/room/<43자>`가 든 메시지·예외·스택 → `/v1/room/***`. `data`의 `room` 키 → `"***"`. E1 보고서에도 43자 방 ID가 없음.
+- **TC-291 (L1)** 로그 이벤트 `relay_connect`, `relay_ready`, `relay_peer_joined`, `relay_fail`, `relay_link`, `route`, `pair_pending`, `pair_approval`, `mobile_data_confirm`이 정해진 필드로 기록. 토큰·방 ID 없음.
+- **TC-292 (L3)** 중계 기능 꺼짐(`kRelayBaseUrl == ''`): 원격 대기 문구·"다른 네트워크에서도…" 줄 없음, 연결 절차는 1차 §7.6 그대로(TC-60~TC-63 통과), 중계 접속 시도 0회.
+- **TC-293 (L1)** `trusted_devices.json`, `trusted_hosts.json`, secure storage 형식이 1차와 같음(J1: 키 형식 불변). 1차 형식 파일을 그대로 읽어 방 ID를 계산할 수 있음.
+
+### 10.4 검증 단계(8단계) 이관
+
+- 실제 Cloudflare 배포본(사용자 `wrangler deploy` 후 `kDefaultRelayUrl` 채운 빌드)으로 ㉓~㉚ 전부. 폰 모바일 데이터(adb `svc wifi disable`), 비행기 모드, QR 촬영(사람 도움), PC 창 조작(agent-desktop).
+- ⑥·⑪·⑲ 회귀(같은 망), ①~⑤ 간단 회귀.
+- 결과서 기록: ㉔ 전송 1회의 DO 요청 소비량(대시보드), 중계 전송 속도(참고 2 MB/s), 설계서 §18.16-6 미확인 사항.
