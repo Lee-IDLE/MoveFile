@@ -8,12 +8,20 @@ import protocolSource from '../src/protocol.ts?raw';
 import wranglerToml from '../wrangler.toml?raw';
 const ROOM = 'A'.repeat(43);
 
+// §18.3.2 CONNECT_LIMIT is 30 connects / 60 s per IP. This file and
+// devin_room.test.ts share one isolate (`--no-isolate`), so each upgrade
+// gets its own cf-connecting-ip. 172.16/12 does not overlap devin's 10/8
+// keys. TC-268 still asserts 429 from a fake limiter, not from this key.
+let nextConnectIp = 1;
+
 function upgradeHeaders(key = 'dGhlIHNhbXBsZSBub25jZQ=='): HeadersInit {
+  const ip = nextConnectIp++;
   return {
     Upgrade: 'websocket',
     Connection: 'Upgrade',
     'Sec-WebSocket-Version': '13',
     'Sec-WebSocket-Key': key,
+    'cf-connecting-ip': `172.16.${(ip >> 8) & 0xff}.${ip & 0xff}`,
   };
 }
 

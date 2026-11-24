@@ -978,3 +978,86 @@ TC-240은 두 번 같은 코드(`RELAY_UNAVAILABLE`, 로그 stage는 나중 실�
 - TC-272: vitest `it.skip`. workerd에 `child_process`가 없음. `tsc --noEmit` PASS로 판정.
 - TC-152: 기존 skip. sealed `Message`라 알 수 없는 offer kind를 넣을 공개 API가 없음.
 - §10.4 실기기·실창(㉓~㉚, 같은 망 ⑥·⑪·⑲, ①~⑤ 회귀): 폰 없음, `wrangler deploy` 안 함.
+
+## 18. 2차 재테스트 2 (보완 2차-2 이후, 2026-11-24)
+
+제품 코드는 고치지 않았다. `devin_*`는 수정하지 않았다. 커밋 없음. 폰 없음. `wrangler login`/`deploy` 없음.
+
+### 18.1 단계 결과
+
+| 단계 | 결과 | 집계 |
+|---|---|---|
+| `npx tsc --noEmit` | PASS | 종료 코드 0 |
+| `npx vitest run --max-workers=1 --no-isolate` | PASS | 21 PASS / 1 SKIP (22). TC-269 포함, 429 없음 |
+| `dart analyze --fatal-infos` (fd_core) | PASS | No issues found |
+| `dart test` (fd_core) | PASS | 106 PASS |
+| `flutter test` | PASS | 145 PASS / 1 SKIP (TC-152) |
+| `env -u USERPROFILE flutter test` | PASS | 145 PASS / 1 SKIP (TC-152) |
+| `tool/test_all.sh` (2회, TC-256 수정 후) | PASS | 아래 표. 로그 `.l-stack/test_run.log` |
+
+`tool/test_all.sh` 2회 단계:
+
+| 단계 | 결과 |
+|---|---|
+| analyze_fd_core | PASS 2s |
+| analyze_app | PASS 7s |
+| relay (`npm ci` + `tsc` + vitest) | PASS 11s. 21 PASS / 1 SKIP |
+| dart_test | PASS 27s. 106 PASS |
+| flutter_test | PASS 56s. 145 PASS / 1 SKIP |
+| flutter_test_no_userprofile | PASS 57s. 145 PASS / 1 SKIP |
+| build_apk | PASS 8s |
+| android_activity | PASS 2s |
+| saf_parent | PASS 1s |
+| error_report_net | PASS 0s |
+| crash_recorder | PASS 1s |
+| single_instance | PASS 1s |
+| build_windows | PASS 10s |
+
+1회 `test_all.sh`(수정 전) 는 집계에 안 넣는다. relay는 바로 앞 vitest가 `esbuild.exe`를 잡아 `npm ci`가 EPERM(exit 127)이었다. flutter_test는 TC-256이 `quota` 전에 `connecting`을 보고 실패했다. 나머지 단계는 PASS였다. 잠금이 풀린 뒤 2회는 위 표대로 PASS.
+
+### 18.2 남은 FAIL
+
+없다. 개별 스위트와 2회 `test_all.sh` 모두 통과.
+
+### 18.3 보완 2차-2 주장
+
+「테스트가 틀렸다」는 주장이 없어 기대값을 내리지 않았다. TC-269가 전체 실행에서만 429라는 지적은 맞다. 제품 한계(30회/60초) 코드는 안 봤다. 접속마다 `cf-connecting-ip`를 달리 주고, TC-268은 가짜 limiter의 429 `rate_limited`를 그대로 둔다.
+
+5633eea 이후 바뀐 테스트(§17.4)를 §10과 다시 봤다. 설계보다 느슨해진 단언은 없다. TC-232의 「받은 파일 건너뜀」은 5633eea부터 전송 하네스가 없어 단언이 없다. 이번에도 넣지 않았고, 느슨하게 한 것도 아니다.
+
+### 18.4 고친 테스트 (old → new, 느슨하지 않음)
+
+- `relay/test/tc_relay.test.ts` `upgradeHeaders`: 헤더에 IP 없음(빈 키로 30회 공유) → 업그레이드마다 `172.16.x.x`. devin 스위트의 `10/8`과 안 겹친다. 상태·바이트·close code 기대는 그대로. TC-268은 여전히 429 `x-fd-error: rate_limited`, 바인딩 없으면 101.
+- TC-256: sleep이 1 ms 되어 루프가 `connecting`으로 돌아간 뒤에 `state == quota`를 보던 것 → trusted 링크가 `quota`인 채 sleep에 들어갈 때 상태와 지연을 기록. 시각 단언 `|(actual-expected)| < 3초`는 그대로. 기대 시각 공식도 그대로.
+
+### 18.5 ㉓~㉝ 매핑
+
+| 항목 | 스크립트 | 상태 |
+|---|---|---|
+| ㉓ | TC-200~207 | PASS. 실기기는 §18.6 |
+| ㉔ | TC-210, TC-211 | PASS. SAF·실기기는 §18.6 |
+| ㉕ | TC-212 | PASS. SAF는 §18.6 |
+| ㉖ | TC-220~228 | PASS. 카메라·PC 창은 §18.6 |
+| ㉗ | TC-230~233 | PASS. 실제 망 차단은 §18.6. TC-232 「받은 파일 건너뜀」은 단언 없음(§18.3) |
+| ㉘ | TC-240~244 | PASS. 실인터넷·앱 종료는 §18.6 |
+| ㉙ | TC-245, TC-246 | PASS. 같은 WiFi는 §18.6 |
+| ㉚ | TC-247, TC-248 | PASS. 실기기는 §18.6. 연결 중 해제는 `AUTH_REVOKED`+4004·링크 없음. 대기만 하는 close 1000은 따로 없다 |
+| ㉛ | TC-250~253 | PASS |
+| ㉜ | TC-255~257 | PASS |
+| ㉝ | TC-260~271 PASS. TC-272 | SKIP. 사유는 §18.6. 판정은 relay 단계 `tsc --noEmit` PASS |
+
+### 18.6 건너뜀·검증 이관
+
+- TC-272: vitest `it.skip`. workerd에 `child_process`가 없다. `tsc --noEmit` PASS.
+- TC-152: 기존 skip. sealed `Message`라 알 수 없는 offer kind를 넣을 공개 API가 없다.
+- 스크립트로 대신하지 않는다. 폰 없음, `wrangler deploy` 안 함.
+- ㉓ 다른 망에서 신뢰 기기로 연결: 실제 모바일 데이터 + 사용자가 배포한 Worker.
+- ㉔ 중계로 PC → 휴대폰: SAF 실제 쓰기, 확인 창 실기기.
+- ㉕ 중계로 휴대폰 → PC: SAF 실제 읽기.
+- ㉖ 다른 망에서 첫 페어링: 실제 카메라 스캔 + PC 창.
+- ㉗ 중계 전송 중 끊김: 실제 망 차단(비행기 모드).
+- ㉘ 연결 불가 안내: 실제 인터넷 끊김·PC 앱 종료.
+- ㉙ 같은 망이면 직접: 실제 같은 WiFi.
+- ㉚ 신뢰 해제 후 중계 차단: 실기기.
+- ⑥·⑪·⑲ 같은 망 회귀, ①~⑤ 간단 회귀.
+- 결과서에 적을 항목: ㉔ 전송 1회의 DO 요청 수, 중계 속도(참고 2 MB/s), 설계서 §18.16-6 미확인 사항(DO 한도 예외 문구, Error 1027 상태 코드, 수신 20:1 과금).

@@ -1896,12 +1896,20 @@ void main() {
       lastSeenAt: trustedNow(),
     ));
     final delays = <Duration>[];
-    final hub = RelayHub(
+    final stateAtDelay = <RoomLinkState>[];
+    late final RelayHub hub;
+    hub = RelayHub(
       identity: windows,
       baseUrl: Uri.parse('ws://127.0.0.1:9'),
       trusted: trusted,
       delay: (duration) async {
-        delays.add(duration);
+        final link = hub.trustedLinks.single;
+        // Pair link also sleeps. Record the trusted quota sleep only,
+        // and only at entry: after the 1 ms yield the loop sets connecting.
+        if (link.state == RoomLinkState.quota && delays.isEmpty) {
+          delays.add(duration);
+          stateAtDelay.add(link.state);
+        }
         await Future<void>.delayed(const Duration(milliseconds: 1));
       },
       connect: ({
@@ -1922,7 +1930,7 @@ void main() {
     final expected = midnight.isBefore(hour) ? midnight.difference(before) : hour.difference(before);
     final actual = delays.first;
     expect((actual - expected).inSeconds.abs(), lessThan(3));
-    expect(hub.trustedLinks.single.state, RoomLinkState.quota);
+    expect(stateAtDelay.single, RoomLinkState.quota);
   });
 
   testWidgetsIo('TC-281 watchdog expiry paints the transfer failure in the same pump', (tester) async {
