@@ -730,7 +730,7 @@ abstract class Transport {
 
 - 1차: `WsTransport(WebSocket)`가 서버와 클라이언트 모두에 쓰인다.
 - `SecureSession`은 `Transport`만 알고, 핸드셰이크 이후 `Stream<Message>`(제어 메시지와 데이터 청크)와 `send(Message)`를 제공한다.
-- 2차: `RelayTransport`(wss://<worker>/room/<roomId>)를 추가할 뿐 `SecureSession` 이후 계층은 바꾸지 않는다. 방 ID와 입장 인증은 2차 설계에서 다룬다(결정사항 D6). 프레임 최대 크기 1 MiB는 DO 한도 안에 든다.
+- 2차(**§18로 대체**, 경로는 `/v1/room/<roomId>?role=…`): `RelayTransport`(wss://<worker>/room/<roomId>)를 추가할 뿐 `SecureSession` 이후 계층은 바꾸지 않는다. 방 ID와 입장 인증은 2차 설계에서 다룬다(결정사항 D6). 프레임 최대 크기 1 MiB는 DO 한도 안에 든다.
 - 3차: 역할을 반대로 해서 `Sender`(Android, `SafFileSource`)와 `Receiver`(Windows, `LocalDirDestStore`)를 재사용한다. 이를 위해 `FileSource` 추상화를 둔다.
 
 ```dart
@@ -1382,7 +1382,7 @@ String windowsSafeName(String? name);          // 새. §17.11-7
 ### 18.0 필수 통과 목록 (사용자 확정 2026-11-24, J19)
 
 ①~㉒는 회귀 항목이다. 아래와 같이 바꾼다.
-- **⑦을 대체한다.** ⑦-1은 ㉓, ⑦-2·⑦-3은 ㉘이다. 기존 ⑦의 `NET_DIFFERENT_NETWORK`/`NET_NO_WIFI` 문구는 더 이상 나오지 않는다.
+- **⑦을 대체한다.** 기존 ⑦("다른 네트워크에 둔 상태에서 연결을 시도하면 약 5초 뒤 A3에 `NET_DIFFERENT_NETWORK` 또는 `NET_NO_WIFI`의 사용자 문구가 표시된다")은 더 이상 판정하지 않는다. "다른 네트워크(다른 WiFi·모바일 데이터)" 경우는 ㉓(중계로 연결됨), "인터넷 없음"과 "PC 앱 꺼짐" 경우는 ㉘로 판정한다. 중계 기능이 켜진 빌드에서는 `NET_DIFFERENT_NETWORK`/`NET_NO_WIFI` 문구가 나오지 않는다.
 - **⑥·⑲의 문구**: `CONN_LOST` 문구가 §18.9에서 바뀌므로, 통과 조건의 문구는 새 문구로 읽는다. 시간 기준(Windows 쪽 15초, 휴대폰 쪽 끊김 15+1초)은 그대로이고, 다시 통과해야 한다(J7).
 - ⑪(신뢰 기기 QR 없이 재연결, 관찰 1)은 같은 망에서 다시 통과해야 한다(J7).
 - ⑧~⑬은 다시 검증하지 않는다.
@@ -1392,14 +1392,14 @@ String windowsSafeName(String? name);          // 새. §17.11-7
 | ㉓ | 다른 망에서 신뢰 기기로 연결 | PC 앱 실행 중이고, 신뢰 기기 카드에 그 휴대폰이 `원격 대기 중`이다. 휴대폰 WiFi를 끄고 모바일 데이터만 쓴다. A1에서 그 PC를 누르면 30초 안에 A4로 가고, A4 앱바 아래 `중계로 연결됨`, W1 상단 `연결됨: <기기명>`과 `중계` 배지가 보인다 | 검증 |
 | ㉔ | 중계로 PC → 휴대폰 가져오기 | ㉓ 상태에서 W1이 폴더(하위 폴더, 빈 폴더, 0바이트 파일, 한글 이름 포함, 전체 50 MB 이하)를 고른다. A4 [가져오기] → "모바일 데이터 사용" 확인 창 → [계속] → A6 "가져오기 완료". 상대경로 집합·크기·SHA-256이 모두 같다 | 검증 |
 | ㉕ | 중계로 휴대폰 → PC 보내기 | ㉓ 상태에서 A4 보내기 탭으로 폴더 1개(하위 폴더 포함)와 파일 3개 이상을 각각 보낸다. 각각 확인 창 → [계속] → A6 "보내기 완료". PC 받는 위치에 ⑰⑱과 같은 구조로 저장되고 해시가 같다 | 검증 |
-| ㉖ | 다른 망에서 첫 페어링 | 휴대폰은 모바일 데이터만 쓰고 그 PC가 신뢰 기기에 없다. A2로 W1의 QR을 스캔하면 A3에 "PC 화면에서 [허용]을 눌러 주세요"가 보이고, 15초 안에 W1에 "새 기기 연결 요청" 창이 뜬다. [허용] → 10초 안에 A4 `중계로 연결됨`, W1 `연결됨: <기기명>` + `중계`, 신뢰 기기 카드에 그 기기. 따로 시도한 [거부]는 A3에 "PC에서 연결을 거부했습니다.", 30초 무응답은 "PC에서 30초 안에 허용하지 않았습니다. QR을 다시 스캔하세요."가 보이고 신뢰 기기에 추가되지 않는다 | 검증 |
+| ㉖ | 다른 망에서 첫 페어링 | 휴대폰은 모바일 데이터만 쓰고 그 PC가 신뢰 기기에 없다. A2로 W1의 QR을 스캔하면 A3에 "PC 화면에서 [허용]을 눌러 주세요"가 보이고, 15초 안에 W1에 "새 기기 연결 요청" 창이 뜨며, 두 화면의 4자리 확인 코드가 같다. [허용] → 10초 안에 A4 `중계로 연결됨`, W1 `연결됨: <기기명>` + `중계`, 신뢰 기기 카드에 그 기기. 따로 시도한 [거부]는 A3에 "PC에서 연결을 거부했습니다.", 30초 무응답은 "PC에서 30초 안에 허용하지 않았습니다. QR을 다시 스캔하세요."가 보이고 신뢰 기기에 추가되지 않는다 | 검증 |
 | ㉗ | 중계 전송 중 끊김 | ㉔의 전송 중 휴대폰 모바일 데이터를 끄면(비행기 모드) 15초(+1초 허용) 안에 W1 전송 카드에 `CONN_LOST` 문구가 보이고, A6(또는 A3)에도 15초(+1초) 안에 같은 문구가 보인다. 휴대폰 저장 위치에 `.fdtmp-*`가 남지 않는다. 다시 연결해 같은 폴더를 가져오면 이미 받은 파일은 "건너뜀"이다 | 검증 |
 | ㉘ | 연결 불가 안내 | (a) 휴대폰 WiFi·모바일 데이터를 모두 끄고 A1에서 PC를 누르면 30초 안에 A3에 "인터넷에 연결되어 있지 않습니다. …". (b) 휴대폰은 모바일 데이터, PC 앱을 종료한 상태에서 누르면 30초 안에 "PC에 연결할 수 없습니다. PC에서 앱이 실행 중인지 확인하세요." | 검증 |
 | ㉙ | 같은 망이면 직접 연결 | 휴대폰과 PC가 같은 WiFi이면 A1에서 PC를 누른 뒤 A4에 `중계로 연결됨` 줄이 없고, W1에 `직접` 배지가 보인다 | 검증 |
 | ㉚ | 신뢰 해제 후 중계 차단 | W1 신뢰 기기 카드에서 그 휴대폰을 [해제]한다. 휴대폰을 모바일 데이터로 두고 A1에서 그 PC를 누르면 30초 안에 A3 실패가 보이고 A4로 가지 않는다(문구는 "PC에 연결할 수 없습니다. …" 또는 "이 PC와의 연결 정보가 없습니다. …") | 검증 |
 | ㉛ | 버전 불일치 안내 | 상대가 `hello.v = 1`(또는 `hello_ack.v = 1`/`hello_err PROTO_VERSION`)이면 A3·W1에 "앱 버전이 맞지 않습니다. 상대 기기의 앱을 최신 버전으로 업데이트하세요."가 보이고 세션이 열리지 않는다. v1 QR(`v=1`)을 스캔해도 A3에 같은 문구 | 테스트 |
 | ㉜ | 중계 한도 초과 안내 | 중계 접속이 HTTP 503 + `x-fd-error: quota`(또는 §18.4.4의 한도 응답)로 거절되면 A3 "오늘 중계 사용량을 모두 썼습니다. …", W1 신뢰 기기 카드 `원격 대기 안 됨 · 오늘 중계 사용량을 모두 썼습니다` | 테스트 |
-| ㉝ | 중계 서버 보안 규칙 | Worker 테스트로: 형식이 틀린 방 ID·role → 400, 같은 role 두 번째 접속 → 앞 소켓 close 4101, 1 MiB 초과 메시지 → 그 소켓 close 1009, 상대 없는 방의 앱 메시지 → close 4103, IP 속도 제한 초과 → 429, 저장소 API 미사용(코드 검사), `wrangler.toml` 관측성 꺼짐 | 테스트 |
+| ㉝ | 중계 서버 보안 규칙 | Worker 테스트로: 형식이 틀린 방 ID·role → 400, 같은 role 두 번째 접속 → 앞 소켓 close 4101 **그리고 반대 role 소켓 close 4102, 새 소켓과 새 상대가 정상 전달됨(연쇄 끊김 없음)**, 1 MiB 초과 메시지 → 그 소켓 close 1009, 상대 없는 방의 앱 메시지 → close 4103, close code 전파(1000·4000~4005 그대로, 그 밖 4104), IP 속도 제한 초과 → 429, 저장소·로그 API 미사용(§18.16-9 금지 패턴 검사), `wrangler.toml` 관측성 꺼짐 | 테스트 |
 
 ### 18.1 구조
 
@@ -1416,7 +1416,7 @@ String windowsSafeName(String? name);          // 새. §17.11-7
 ```
 
 - 중계 위에서도 **Windows = `SecureSession.accept`, Android = `SecureSession.connect`**다(역할 변경 없음). 전송 방향(정·역방향)도 §17과 같다.
-- `SecureSession` 이후 계층은 바꾸지 않는다. 바뀌는 것: `Transport` 구현 추가, 연결 절차, Windows의 방 대기, 오류 코드, 화면 표시, 프로토콜 버전, 중계 경로의 청크 크기(§18.6).
+- `SecureSession` 이후 계층은 바꾸지 않는다. 바뀌는 것: `Transport` 구현 추가, 연결 절차, Windows의 방 대기, 원격 페어링 승인, 오류 코드, 화면 표시, 프로토콜 버전, 감시 시간. 프레임·청크·흐름 제어는 바뀌지 않는다.
 - 세션은 경로 `ConnRoute { lan, relay }` 하나를 가진다. 같은 세션 안에서 경로가 바뀌지 않는다.
 
 ### 18.2 방 ID (결정 J1, J14④)
@@ -1506,13 +1506,18 @@ simple = { limit = 30, period = 60 }
 
 #### 18.3.3 방 동작 (`room.ts`, Hibernation API)
 
-- 접속: `ctx.acceptWebSocket(server, [role])`. 같은 role 소켓이 이미 있으면 **옛 소켓을 close 4101("replaced")로 닫고** 새 소켓을 받는다(네트워크가 바뀐 뒤 옛 소켓이 남는 경우 대비). 그 결과 방에는 role별 최대 1개, 합쳐 최대 2개다.
-- 접속 직후 새 소켓에 텍스트 `{"relay":"ready","peer":<상대 role 소켓이 있으면 true>}`를 보낸다. 상대가 있으면 상대에게 `{"relay":"peer_joined"}`를 보낸다.
+- **살아 있는 소켓**: `ctx.getWebSockets(role)` 결과 중 `readyState === WebSocket.OPEN`이고 attachment에 `retired: true`가 없는 소켓. 아래에서 "소켓이 있다", "상대"는 모두 살아 있는 소켓만 뜻한다.
+- 접속: `ctx.acceptWebSocket(server, [role])`. 같은 role의 살아 있는 소켓이 이미 있으면:
+  1. 옛 소켓에 `serializeAttachment({retired: true})`를 한 뒤 close 4101("replaced").
+  2. **반대 role 소켓도 있으면 그것도 `retired` 표시 후 close 4102("peer replaced")로 닫는다.** 그 소켓은 옛 상대와 세션을 하던 중이므로 새 상대와는 새 세션이 필요하기 때문이다(§6.7의 같은 기기 교체를 중계에서 구현하는 방법). host는 4102를 받으면 1초를 기다리지 않고 즉시 재접속한다(§18.5.1).
+  3. 새 소켓을 받는다. 그 결과 방에는 role별 최대 1개, 합쳐 최대 2개다.
+- 접속 직후 새 소켓에 텍스트 `{"relay":"ready","peer":<상대 소켓이 있으면 true>}`를 보낸다. 상대가 있으면 상대에게 `{"relay":"peer_joined"}`를 보낸다.
+- `retired` 소켓에서 오는 메시지는 버리고, `retired` 소켓의 `webSocketClose`/`webSocketError`는 **상대를 건드리지 않는다**(교체 때 연쇄로 끊기지 않게).
 - `webSocketMessage(ws, msg)`: 
   - 크기(`string`이면 UTF-8 바이트, `ArrayBuffer`면 byteLength)가 1,048,576을 넘으면 ws를 close 1009.
   - 상대 소켓이 없으면 ws를 close 4103("no peer"). (대기 중인 host는 앱 메시지를 보내지 않는다. §18.5.3)
   - 있으면 상대에게 **같은 종류(텍스트/바이너리) 그대로** `send`. 내용은 검사·변경하지 않는다.
-- `webSocketClose(ws, code, reason)` / `webSocketError(ws)`: 상대 소켓이 있으면 닫는다. 닫는 코드는 받은 code가 4000~4005이면 **그 code와 reason을 그대로**(§5.2 매핑이 중계에서도 동작하도록), 그 밖이면 4104("peer gone"). `webSocketError`는 4104.
+- `webSocketClose(ws, code, reason)` / `webSocketError(ws)`(ws가 `retired`가 아닐 때): 상대 소켓이 있으면 닫는다. 닫는 코드는 받은 code가 1000 또는 4000~4005이면 **그 code와 reason을 그대로**(§5.2 매핑과 정상 종료가 중계에서도 동작하도록), 그 밖(1001, 1006, 코드 없음 등)이면 4104("peer gone"). `webSocketError`는 4104.
 - 프로토콜 ping은 Cloudflare가 자동으로 pong한다(DO를 깨우지 않음). `setWebSocketAutoResponse`는 쓰지 않는다.
 - 타이머(`setTimeout`/alarm)를 쓰지 않는다. hibernation 조건을 깨지 않기 위해서다.
 - 메시지 버퍼링·재전송은 없다. 흐름 제어는 앱의 ack 창(§5.5, 16 MiB)이 맡는다. DO 메모리(128 MB) 안에서 방당 대기 데이터는 이 창으로 제한된다.
@@ -1521,8 +1526,9 @@ simple = { limit = 30, period = 60 }
 
 | code | 뜻 |
 |---|---|
-| 4000~4005 | 상대가 보낸 §5.2 코드를 그대로 전달 |
+| 1000, 4000~4005 | 상대가 보낸 코드를 그대로 전달 |
 | 4101 | 같은 role의 새 접속으로 교체됨 |
+| 4102 | 상대 role이 새 접속으로 교체되어, 진행 중이던 세션이 끝남 |
 | 4103 | 상대 없는 방에서 앱 메시지를 보냄 |
 | 4104 | 상대 연결이 끊김(정상 코드 없이) |
 | 1009 | 메시지가 1 MiB를 넘음 |
@@ -1560,7 +1566,11 @@ Future<RelayTransport> connectRelay({
 ```
 
 - 중계 제어 텍스트 판정: 텍스트 프레임을 JSON으로 파싱했을 때 객체이고 `relay` 키가 있으면 제어 메시지. 핸드셰이크 텍스트(`hello` 등)는 `type` 키만 있으므로 겹치지 않는다. 모르는 `relay` 값은 무시(DEBUG).
-- 접속은 `WebSocket.connect` 대신 **`HttpClient`로 업그레이드 요청을 직접 보내** 응답 상태 코드와 `x-fd-error` 헤더를 읽는다(`WebSocket.connect`는 실패 상태 코드를 알려 주지 않음). 101이면 `response.detachSocket()` → `WebSocket.fromUpgradedSocket(socket, serverSide: false)`. `Sec-WebSocket-Key`/`Accept` 검증을 직접 한다(RFC 6455).
+- 접속은 `WebSocket.connect` 대신 **`HttpClient`로 업그레이드 요청을 직접 보내** 응답 상태 코드와 `x-fd-error` 헤더를 읽는다(`WebSocket.connect`는 실패 상태 코드를 알려 주지 않음).
+  - 요청 헤더: `Connection: Upgrade`, `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, `Sec-WebSocket-Key: <16B 난수 base64>`. `Sec-WebSocket-Extensions`(압축)는 보내지 않는다. URL은 `baseUrl`의 스킴을 `wss→https`, `ws→http`로 바꿔 `/v1/room/<roomId>?role=<role>`.
+  - 101이고 `Sec-WebSocket-Accept`가 RFC 6455 계산값과 같으면 `response.detachSocket()` → `WebSocket.fromUpgradedSocket(socket, serverSide: false, compression: CompressionOptions.compressionOff)`. 다르면 `RELAY_UNAVAILABLE`(`stage=upgrade`).
+  - `HttpClient.findProxy`는 기본값(환경 변수)을 쓴다. 프록시 환경은 지원 대상이 아니다.
+  - **`timeout`(10초)은 요청 시작부터 `{"relay":"ready"}` 수신까지**다. 101 뒤 `ready`가 오지 않으면 소켓을 닫고 `RELAY_UNAVAILABLE`(`stage=timeout`). `connectRelay`는 `ready`를 받은 뒤에 `RelayTransport`를 돌려주고, `RelayTransport.peerPresent`(bool)에 `ready.peer` 값을 담는다. 그 뒤의 `peer_joined`는 `events`로 온다.
 - `WebSocket.pingInterval = 30초`(프로토콜 ping. 과금·DO 깨움 없음). 대기 중 죽은 소켓을 찾는 데 쓴다.
 - `WsTransport`와 같은 방식으로 `done`/`closeCode`를 제공한다.
 
@@ -1570,17 +1580,30 @@ Future<RelayTransport> connectRelay({
 
 #### 18.4.3 close code 해석 (§5.2 표에 추가, 양쪽 공통)
 
+**인증 완료(`auth_ok`) 뒤**:
+
 | close code | 결과 |
 |---|---|
+| 1000 | 정상 종료(§5.2의 4000과 같이 처리. 전송 중이면 `CONN_LOST`) |
 | 4000~4005 | §5.2 표 그대로 |
-| 4101 | 대기 소켓(세션 전)이면 조용히 재접속(Windows), 세션 중이면 `CONN_LOST` |
-| 4103, 4104, 1009 | `CONN_LOST` |
+| 4101, 4102, 4103, 4104, 1009, 그 밖 | `CONN_LOST` |
+
+**인증 완료 전**(route = relay, Android `connect` 중 / Windows 승인 대기·인증 대기 중):
+
+| 상황 | Android 결과 | Windows |
+|---|---|---|
+| 4000~4005 수신 | §5.2 표 그대로(`error` 코드 우선) | 해당 없음 |
+| 4102, 4104, 1000, 1001 수신, 또는 핸드셰이크·인증 시간 초과(10초) | `NET_PC_OFFLINE` | 오류 배너 없음. 승인 창이 떠 있으면 닫음(§18.5.4-6). 링크 재접속 |
+| 4101 수신(같은 휴대폰의 다른 접속이 대신함) | `CONN_LOST` | — |
+| 4103, 1009 | `PROTO_BAD_FRAME` | 오류 배너 없음 |
+
+- Windows는 **인증 전 끊김에는 W1 배너를 띄우지 않는다**(LAN과 같음). 대기 소켓의 4101/4102는 조용히 즉시 재접속한다.
 
 #### 18.4.4 접속 실패 → 오류 코드
 
 | 상황 | 코드 |
 |---|---|
-| DNS 실패, 소켓 연결 실패, TLS 실패 전 단계의 `SocketException`/`HandshakeException`(인터넷 없음 포함) | `NET_NO_INTERNET` |
+| DNS 실패·소켓 연결 실패(`SocketException`, `stage=dns|socket`), TLS 실패(`HandshakeException`·`TlsException`, `stage=tls`, 캡티브 포털 포함) | `NET_NO_INTERNET` |
 | HTTP 503 + `x-fd-error: quota`, 또는 상태 429·503이고 `x-fd-error` 헤더가 없음(Cloudflare 1027 등) | `RELAY_QUOTA` |
 | HTTP 429 + `x-fd-error: rate_limited`, 503 + `unavailable`, 그 밖의 비101 응답, 업그레이드 검증 실패, 10초 타임아웃 | `RELAY_UNAVAILABLE` |
 
@@ -1595,14 +1618,16 @@ Future<RelayTransport> connectRelay({
 | 종류 | 방 ID | 언제 만드나 | 언제 없애나 |
 |---|---|---|---|
 | trusted(deviceId) | `trustedRoomId(내 정적키, 그 기기 공개키)` | 앱 시작 시 신뢰 기기마다, 페어링 성공 직후 | 신뢰 해제, 앱 종료 |
-| pair | `pairRoomId(현재 토큰)` | QR 토큰을 만들 때마다(§6.2) | 토큰 교체(5분 만료·사용) 즉시, 앱 종료 |
+| pair | `pairRoomId(현재 토큰)` | QR 토큰을 만들 때마다(§6.2) | 토큰 교체(5분 만료·사용·거부) 때. 단 **`inSession`인 링크(승인 대기 중이거나 승인 뒤 세션 진행 중)는 세션이 끝날 때까지 두고, 끝나면 재접속하지 않고 없앤다.** 새 토큰의 pair 링크는 교체 즉시 따로 만든다(LAN 페어링으로 토큰이 바뀔 때도 같음) |
 
 `RoomLinkState`: `connecting` → `waiting` → `inSession` → (세션 종료) → `connecting` …, 실패 시 `offline`(인터넷·서버 문제) 또는 `quota`.
 
 - `connecting`: `connectRelay(role: host)`. 성공해 `ready`를 받으면 `waiting`. `ready.peer == true`면 바로 아래 세션 시작.
 - `waiting`: `peer_joined`를 받으면 이 소켓으로 세션을 시작한다 → `inSession`.
-- **세션 하나 = 호스트 소켓 하나.** 세션이 끝나 소켓이 닫히면 1초 뒤 같은 방에 새로 접속한다(trusted: 해제되지 않았으면, pair: 토큰이 그대로면).
-- 실패 재시도: `NET_NO_INTERNET`/`RELAY_UNAVAILABLE` → `offline`, 2·4·8·16·32·60초(이후 60초 고정) 뒤 재시도. `RELAY_QUOTA` → `quota`, 다음 00:00 UTC + 1분 또는 1시간 뒤 중 이른 때 재시도. 대기 중 소켓이 닫히면(4101 포함) 즉시 재접속(4101이 1분에 5번 넘게 오면 60초 쉰다).
+- **세션 하나 = 호스트 소켓 하나.** 세션이 끝나 소켓이 닫히면 같은 방에 새로 접속한다(trusted: 해제되지 않았으면, pair: 위 표 규칙). 재접속 지연은 1초, **4102로 닫혔으면 0초**(휴대폰이 다시 들어와 3초 동안 host를 기다리는 중이기 때문, §18.6).
+- 세션 중(`inSession`) 소켓에 `peer_joined`가 오면 무시한다(DO 규칙상 그 직전에 4102로 닫히므로 정상 흐름에서는 오지 않음).
+- 실패 재시도: `NET_NO_INTERNET`/`RELAY_UNAVAILABLE` → `offline`, 2·4·8·16·32·60초(이후 60초 고정) 뒤 재시도. HTTP 429(`rate_limited`)도 `offline`과 같이 재시도하되 화면 문구는 `원격 대기 준비 중…`을 유지한다. `RELAY_QUOTA` → `quota`, 다음 00:00 UTC + 1분 또는 1시간 뒤 중 이른 때 재시도. 대기 중 소켓이 닫히면(4101·4102 포함) 즉시 재접속(4101이 1분에 5번 넘게 오면 60초 쉬며, 그동안 상태는 `connecting`).
+- **동시 접속 수 제한**: `RelayHub`는 `connecting` 단계를 동시에 최대 4개만 진행하고 나머지는 차례를 기다린다(앱 시작·망 변경 때 IP 속도 제한 60초 30회에 걸리지 않게).
 - 네트워크 변경: §7.5의 30초 IP 재계산에서 후보가 바뀌면 `offline`·`connecting`·`waiting` 링크를 모두 즉시 다시 접속한다(`inSession`은 건드리지 않음).
 - 중계 기능이 꺼져 있으면(§18.3.4) `RelayHub`를 만들지 않는다.
 
@@ -1623,15 +1648,19 @@ Future<RelayTransport> connectRelay({
 
 #### 18.5.4 원격 페어링 승인 (결정 J8)
 
-1. pair 방 세션에서 `auth{mode:pair, token}`이 토큰 검사를 통과하면, Windows는 토큰을 **이 요청에 묶어 잠그고**(다른 요청에는 무효, 5분 만료 타이머는 이 요청이 끝날 때까지 미룸) 휴대폰에 `pair_pending{timeoutSec:30}`을 보낸다.
-2. W1에 디자인 §8.1 W2 창을 띄운다. 창을 앞으로 가져오고 작업 표시줄을 깜빡인다(`window_manager` 또는 Win32 `FlashWindowEx`, 구현 선택).
-3. [허용] → §6.5-2의 등록과 토큰 교체 → `auth_ok`, `share_info` → 세션 활성화(§6.7 검사 포함). 신뢰 기기에 추가되므로 그 기기의 trusted 방 `RoomLink`를 만든다.
+1. pair 방 세션에서 `auth{mode:pair, token}`을 받으면 순서대로 검사한다.
+   1. 토큰 검사(§6.5-2). 실패 → `error AUTH_TOKEN_INVALID` + close 4001.
+   2. **활성 세션 검사(§6.7)를 미리 한다.** 다른 기기와 세션 중이면 창을 띄우지 않고 `error SESSION_BUSY` + close 4003(토큰은 그대로 둔다). 같은 기기면 통과(승인 뒤 교체).
+   3. 통과하면 토큰을 **이 요청에 묶어 잠그고**(다른 요청에는 `AUTH_TOKEN_INVALID`, 5분 만료 타이머는 이 요청이 끝날 때까지 미룸) 휴대폰에 `pair_pending{timeoutSec:30}`을 보낸다. 승인 대기 중인 요청은 활성 세션이 아니다(그동안 LAN·중계의 다른 기기는 §6.7대로 연결될 수 있다).
+2. W1에 디자인 §8.1 W2 창을 띄운다. 창을 앞으로 가져오고 작업 표시줄을 깜빡인다(`window_manager` 또는 Win32 `FlashWindowEx`, 구현 선택). 창에는 **확인 코드**를 보여 준다: `code = (SHA-256("fd2-confirm" || th)[0..1]를 big-endian u16으로 읽은 값) mod 10000`, 4자리 0 채움. `th`는 §6.3의 핸드셰이크 transcript hash다(양쪽이 같은 값을 가짐). Android A3도 `pair_pending`을 받으면 같은 코드를 보여 준다(디자인 §8 반영). 창 문구에 "휴대폰 화면의 확인 코드와 같은지 확인하세요"를 넣는다. `SecureSession`은 `Uint8List get transcriptHash`를 공개한다.
+3. [허용] → **§6.7을 다시 검사한다.** 그사이 다른 기기가 활성화됐으면 등록하지 않고 `error SESSION_BUSY` + close 4003, 토큰 폐기·교체. 통과하면 §6.5-2의 등록과 토큰 교체 → `auth_ok`, `share_info` → 세션 활성화. 신뢰 기기에 추가되므로 그 기기의 trusted 방 `RoomLink`를 만든다.
 4. [거부] → `error PAIR_REJECTED` + close 4001. 토큰은 폐기하고 새 토큰·QR을 만든다(거부된 QR 재사용 방지).
 5. 30초 무응답 → `error PAIR_TIMEOUT` + close 4001, 토큰 폐기·교체.
 6. 승인 대기 중 휴대폰 연결이 끊기면 창을 닫고 토큰을 폐기·교체한다.
 7. 창이 떠 있는 동안 또 다른 pair 요청은 생기지 않는다(토큰이 잠겨 있으므로 `AUTH_TOKEN_INVALID`).
-8. Windows의 "인증 10초" 제한(§6.7)은 `pair_pending`을 보낸 순간 멈춘다. 승인 대기 동안 양쪽 ping/감시는 정상 동작해야 한다(감시 13초보다 대기 30초가 길다). `SecureSession`이 인증 전 ping을 막는다면 `pair_pending` 이후부터 ping을 허용하도록 고친다.
+8. Windows의 "인증 10초" 타이머(`ServerController`, §6.7)는 `pair_pending`을 보낸 순간 취소한다. Android의 인증 대기 타이머(`connector.dart`)는 `pair_pending`을 받은 순간 35초로 다시 건다. ping/감시는 핸드셰이크 직후부터 이미 돈다(`secure_session.dart` 기존 동작)이므로 바꿀 것이 없다.
 9. LAN 페어링에는 이 절차가 없다(1차와 같음).
+10. 승인 대기 중 W1 휴대폰 연결 카드: QR을 그대로 두되 반투명(불투명도 0.3) 처리하고 카운트다운 자리에 "연결 요청을 확인하는 중입니다"를 보인다. 거부·시간 초과·끊김으로 끝나면 새 토큰의 QR로 바뀐다. W1에 따로 배너는 띄우지 않는다.
 
 #### 18.5.5 신뢰 해제와 링크
 
@@ -1648,21 +1677,25 @@ Future<RelayTransport> connectRelay({
 ```
 connect(target)                          // target: 신뢰 PC(resume) 또는 QR(pair)
  ├─ 1. LAN: 후보 hosts에 병렬 ws 접속(각 5초)                     [§7.6-2 그대로]
- │     성공 → 핸드셰이크·인증(10초) → route = lan
- │     핸드셰이크·인증 단계 실패 → 그 오류로 끝(중계로 넘어가지 않음)
- ├─ 2. 소켓 단계에서 모두 실패, 중계 기능 켜짐 → 중계로
+ │     성공 → 핸드셰이크·인증(LAN 단계는 5초) → route = lan
+ │     "LAN 경로 실패"(아래 정의) → 2단계로
+ │     그 밖의 실패(서버가 보낸 error/close 4001~4005) → 그 코드로 끝(중계로 넘어가지 않음)
+ ├─ 2. 중계 기능 켜짐 → 중계로
  │     roomId = resume ? trustedRoomId(내 키, PC 공개키) : pairRoomId(QR token)
- │     connectRelay(role: guest, 10초)   실패 → §18.4.4 코드로 끝
- │     ready.peer == false → peer_joined를 최대 3초 기다림, 없으면 close 1000 → NET_PC_OFFLINE
+ │     connectRelay(role: guest, 10초, ready까지)   실패 → §18.4.4 코드로 끝
+ │     peerPresent == false → peer_joined를 최대 3초 기다림, 없으면 close 1000 → NET_PC_OFFLINE
  │     핸드셰이크·인증(10초, pair_pending 받으면 그때부터 35초) → route = relay
+ │     실패 → §18.4.3 "인증 완료 전" 표
  └─ 3. 중계 기능 꺼짐 → 1차 §7.6-3 판정 그대로
 ```
 
-- 전체 시간 상한은 30초다(LAN 5 + 중계 접속 ≤10 + 상대 대기 ≤3 + 핸드셰이크·인증 ≤10, 승인 대기 제외). §16.3-4의 resume 1회 자동 재시도는 **LAN 단계에만** 적용하고 상한 안에서 한다(재시도해도 소켓 단계 실패면 중계로).
-- LAN 후보가 없으면(pair QR의 `h`가 비었거나 신뢰 PC의 `hosts`가 비었음) 1단계를 건너뛴다.
+- **LAN 경로 실패**: 모든 후보의 소켓 연결 실패·시간 초과, WebSocket 업그레이드 실패(`WebSocketException`, 101이 아닌 응답), 연결은 됐으나 핸드셰이크·인증이 5초 안에 끝나지 않음, `AUTH_KEY_MISMATCH`(같은 IP에 다른 PC가 있음). 이 경우는 사용자에게 보이지 않고 중계로 넘어간다(로그 `connect_fail{stage}`는 남김).
+- **시간 예산**: LAN 5초 + 중계 10초 + 상대 대기 3초 + 핸드셰이크·인증 10초 = 최대 28초(승인 대기 35초 제외). **전체 타이머 30초**(승인 대기 동안은 멈춤)가 끝나면 진행 중인 시도를 닫고 `NET_PC_OFFLINE`.
+- §16.3-4의 resume 1초 뒤 자동 재시도는 **중계 기능이 꺼졌을 때만** 쓴다. 켜져 있으면 LAN 경로 실패는 재시도 없이 바로 중계로 간다.
+- LAN 후보가 없으면(신뢰 PC의 `hosts`가 비었음) 1단계를 건너뛴다. pair QR의 `h`는 §5.1대로 비어 있을 수 없다(W1은 `NET_NO_LAN`이면 QR을 숨김).
 - A3 문구: 1단계 "PC에 연결하는 중…", 2단계 "중계 서버로 연결하는 중…", `pair_pending`을 받으면 "PC 화면에서 [허용]을 눌러 주세요" + 남은 초(디자인 §8.2).
 - pair 모드에서 `pair_pending`을 받으면 인증 대기 시간을 35초로 늘린다(PC 30초 + 여유). 그 사이 `error PAIR_REJECTED`/`PAIR_TIMEOUT`이면 그 코드, 35초가 지나면 `PAIR_TIMEOUT`.
-- `auth_ok` 처리(§6.5)는 그대로다. 중계로 연결돼도 `auth_ok.hosts`/`port`를 저장해 다음에 LAN을 먼저 시도한다.
+- `auth_ok` 처리(§6.5)는 그대로다. 중계로 연결되면 "실제로 연결에 성공한 IP"가 없으므로 `hosts = auth_ok.hosts`(최대 4개)와 `port = auth_ok.port`만 저장해 다음에 LAN을 먼저 시도한다.
 - 1차의 `NET_NO_WIFI`·`NET_DIFFERENT_NETWORK` 판정은 중계 기능이 꺼졌을 때만 쓴다.
 - `ClientController`는 `route`를 노출한다. A4 `중계로 연결됨` 줄(디자인 §8.2)에 쓴다.
 - §16.6의 "SAF 선택 창 중 끊김 → 돌아오면 자동 resume"도 위 절차 전체(LAN → 중계)를 쓴다.
@@ -1684,10 +1717,8 @@ connect(target)                          // target: 신뢰 PC(resume) 또는 QR(
 | `pair_pending` | W→A | `timeoutSec:int` | 원격 페어링 승인 대기 시작(§18.5.4). 암호화 제어 메시지 |
 
 - 새 `error` 코드: `PAIR_REJECTED`, `PAIR_TIMEOUT`(직후 close 4001, §18.9).
-- **청크 크기**: 데이터 청크 `data`의 최대 길이를 983,040 B(960 KiB)로 늘린다(`frame_codec.dart`의 디코드 검사 상한 = `kMaxChunkSize = 983040`). 송신 측은 LAN 세션에서 262,144 B(지금과 같음), **중계 세션에서 983,040 B**로 읽어 보낸다. 암호화 후 메시지 크기 = 8 + 1 + 4 + 8 + 983,040 + 16 = 983,077 B < 1 MiB.
-  - `FileSource.openRead(int id, {int chunkSize = kChunkSize})`로 인자를 더한다(`LocalFileSource`, `LocalFilesSource`, `SafTreeSource`, `SafFilesSource`). SAF는 Kotlin `read(handle, size)`에 그 크기를 넘긴다.
-  - `Sender`는 세션의 `route`로 크기를 고른다: `Sender.bind(SecureSession s, {int chunkSize = kChunkSize})`.
-  - 이유: Free 플랜의 DO 요청 한도(10만/일, 수신 메시지 기준)를 아끼기 위해서다. 10 GB 기준 DO 수신 메시지 ≈ 청크 10,900 + ack 2,600 + progress 약 1,600(800초 가정) ≈ 1.5만(256 KiB면 약 4.4만).
+- **청크 크기는 바꾸지 않는다**(256 KiB, LAN·중계 공통). 검토에서 960 KiB안을 버렸다: dart:io WebSocket은 메시지가 완성돼야 수신으로 알리므로, 느린 모바일 회선(예: 400 kbps에서 960 KiB 한 개 ≈ 20초)에서는 감시(13초)가 정상 전송을 끊김으로 판정한다. 256 KiB는 400 kbps에서 약 5.2초다.
+- 요청 수 추정(참고, Free DO 요청 10만/일): 10 GB 전송 1회의 DO 수신 메시지 ≈ 청크 40,960 + ack 2,560 + progress 약 1,600 + ping 약 320 ≈ 4.5만. 수신 메시지 20:1 과금 비율이 Free 일일 한도에도 적용되는지는 **미확인**이다. 적용되지 않으면 10 GB 전송은 하루 약 2회가 한도다. 실제 소비량은 검증 때 Cloudflare 대시보드로 확인해 결과서에 적는다(§18.16-11).
 - 흐름 제어(§5.5)는 그대로다(16 MiB 창, 4 MiB마다 ack).
 
 ### 18.8 끊김 감지 (결정 J7, J18, ⑥·㉗)
@@ -1743,18 +1774,15 @@ connect(target)                          // target: 신뢰 PC(resume) 또는 QR(
 | `packages/fd_core/lib/src/transport/relay_transport.dart` (새) | §18.4 |
 | `packages/fd_core/lib/src/protocol/messages.dart` | `PairPending`, `kProtocolVersion = 2` |
 | `packages/fd_core/lib/src/protocol/error_codes.dart` | §18.9 코드 |
-| `packages/fd_core/lib/src/protocol/frame_codec.dart` | `kMaxChunkSize` |
 | `packages/fd_core/lib/src/protocol/pair_uri.dart` | `v=2`, v1 판별 |
-| `packages/fd_core/lib/src/session/secure_session.dart` | 감시 13초·500 ms, `route`, `pair_pending` 이후 인증 대기 연장 |
-| `packages/fd_core/lib/src/transfer/sender.dart`, `file_source.dart`, `local_files_source.dart` | `chunkSize` 인자 |
-| `packages/fd_core/lib/src/log/log.dart` | 마스킹 키 `room` |
+| `packages/fd_core/lib/src/session/secure_session.dart` | 감시 13초·500 ms 인자, `transcriptHash` 공개 |
+| `packages/fd_core/lib/src/log/log.dart` | 마스킹 키 `room`, 방 경로 치환(§18.16-4) |
 | `app/lib/common/relay_config.dart` (새) | §18.3.4 |
 | `app/lib/windows/relay_hub.dart` (새) | §18.5.1 |
 | `app/lib/windows/server_controller.dart` | `_acceptTransport`, 방 종류별 인증, 승인 절차, 링크 상태 노출 |
 | `app/lib/windows/main_screen.dart`, 승인 창 위젯 | 디자인 §8.1 |
 | `app/lib/android/connector.dart` | §18.6 절차 |
 | `app/lib/android/client_controller.dart` | `route`, 모바일 데이터 확인, `pair_pending` 처리 |
-| `app/lib/android/saf_file_source.dart`, `SafPlugin.kt` | `chunkSize` |
 | `app/lib/android/screens/*` | A3·A4(디자인 §8.2) |
 | `app/lib/ui/error_text.dart`, `app/lib/ui/widgets/route_badge.dart` (새) | §18.9, 디자인 §8 |
 | `app/pubspec.yaml` | `connectivity_plus` |
@@ -1778,7 +1806,7 @@ connect(target)                          // target: 신뢰 PC(resume) 또는 QR(
 
 ### 18.14 테스트 가능성 (테스트 담당 참고)
 
-- fd_core: 방 ID 결정성(양쪽 같은 값, 다른 키쌍은 다른 값, 43자 b64url), `RelayTransport` 제어 메시지 걸러내기, `connectRelay`의 상태 코드 → 오류 코드 표(§18.4.4, `httpClientFactory` 주입), 청크 상한 983,040 디코드·초과 거부, v1/v2 판정, 감시 13초.
+- fd_core: 방 ID 결정성(양쪽 같은 값, 다른 키쌍은 다른 값, 43자 b64url), `RelayTransport` 제어 메시지 걸러내기, `connectRelay`의 상태 코드 → 오류 코드 표(§18.4.4, `httpClientFactory` 주입), 확인 코드 양쪽 일치, v1/v2 판정, 감시 13초.
 - **가짜 중계**: §18.3.3 규칙을 그대로 따르는 Dart 테스트용 서버(`HttpServer` + `WebSocketTransformer`)를 테스트 쪽에 두면, 같은 프로세스에서 host/guest 루프백 통합 테스트(정·역방향 전송, 승인, 거부, 시간 초과, 4104 전파)를 할 수 있다.
 - 앱 주입 지점: `connectRelay`의 `httpClientFactory`, `ClientController.isOnMobileData`, `RelayHub`의 `connect` 함수와 시계(재시도 지연), `kRelayBaseUrl`(`--dart-define`), `SecureSession`의 `watchdogTimeout`/`watchdogTick`.
 - Worker: `@cloudflare/vitest-pool-workers`의 `SELF.fetch`로 업그레이드·400·404·426·429, 두 소켓 전달, role 교체 4101, 1009, 4103, close code 전파(4000~4005 그대로, 그 밖 4104). 저장소·`console` 미사용은 소스 검사로.
@@ -1790,8 +1818,50 @@ connect(target)                          // target: 신뢰 PC(resume) 또는 QR(
 |---|---|
 | 중계(Cloudflare)의 도청·변조 | E2E AES-GCM, 정적 키 인증(§6.3). 중계는 암호문만 전달 |
 | QR 사진만으로 신뢰 방 접근 | 신뢰 방 ID는 두 기기 비밀키가 있어야 계산됨(§18.2). QR에는 공개키만 있음 |
-| QR 사진 유출 → 원격 페어링 | PC 승인 창 30초(§18.5.4), 토큰 1회·5분, 거부·시간 초과 시 토큰 교체 |
+| QR 사진 유출 → 원격 페어링 | PC 승인 창 30초 + 양쪽 4자리 확인 코드(§18.5.4), 토큰 1회·5분, 거부·시간 초과 시 토큰 교체. 기기 이름은 상대가 정하는 값이라 신뢰하지 않는다 |
 | 해제된 기기의 원격 접속 | 해제 즉시 방에서 나감 → host 없음(`NET_PC_OFFLINE`). 들어와도 resume 인증에서 거부 |
 | 공개 중계 악용(무료 통로) | 방 2소켓, 1 MiB 상한, 상대 없는 방 메시지 차단, IP당 접속 60초 30회(§18.3) |
 | Free 한도 소진(우연·고의) | `RELAY_QUOTA` 안내, LAN은 계속 동작. 유료 전환 없음(J15) |
 | 중계 쪽 개인정보 | 저장·로그 없음, 관측성 꺼짐(§18.3.1) |
+
+### 18.16 설계 검토 반영 세부 규칙 (2026-11-24)
+
+맥락 없는 검토자가 §18만 읽고 24건(상 6, 중 10, 하 8)을 지적했다. 본문에 직접 반영한 것: role 교체와 4102(§18.3.3), retired 소켓(§18.3.3), 인증 전 close 해석(§18.4.3), 청크 변경 철회(§18.7), pair 링크 수명(§18.5.1), 승인 전후 §6.7 검사와 확인 코드(§18.5.4), 연결 시간 예산과 LAN 경로 실패 정의(§18.6), TLS 분류(§18.4.4), `connectRelay` 경계(§18.4.1), 재접속 분산(§18.5.1), ⑦ 대체 문장(§18.0). 나머지는 아래.
+
+**1. LAN 단계 인증 시간.** §18.6의 "LAN 단계 핸드셰이크·인증 5초"는 중계 기능이 켜졌을 때만이다. 꺼져 있으면 1차대로 10초.
+
+**2. 신뢰 기기 카드 표시 우선순위(W1, 디자인 §8.1 표 보완).** 기기마다 위에서부터 처음 맞는 줄을 쓴다.
+
+| 순서 | 조건 | 표시 |
+|---|---|---|
+| 1 | 현재 활성 세션의 deviceId가 이 기기 | `연결됨 · 직접` / `연결됨 · 중계`(세션 `route`) |
+| 2 | 이 기기의 링크가 `quota` | `원격 대기 안 됨 · 오늘 중계 사용량을 모두 썼습니다` |
+| 3 | 링크가 `offline`이고 그 상태가 10초 넘게 계속됨 | `원격 대기 안 됨 · 인터넷 연결을 확인하세요` |
+| 4 | 링크가 `waiting`, 또는 `inSession`(아직 인증 전) | `원격 대기 중` |
+| 5 | 그 밖(`connecting`, 10초 안의 `offline`, 4101 휴식 중) | `원격 대기 준비 중…` |
+
+- 원격 페어링 직후처럼 세션은 pair 방에서 진행 중이고 새 trusted 링크가 `connecting`이어도 1번이 먼저다.
+- 휴대폰 연결 카드의 pair 링크 문구(§18.5.6)도 같은 10초 규칙을 쓴다: 처음 10초는 "다른 네트워크에서도 스캔할 수 있습니다"를 그대로 보인다.
+
+**3. Windows의 버전 불일치 표시(㉛).** Windows가 `hello.v != 2`를 받으면(LAN·중계 모두) `hello_err PROTO_VERSION` + 4002를 보내고, W1 상단에 InfoBanner(warning) "앱 버전이 맞지 않는 휴대폰이 연결을 시도했습니다. 휴대폰의 앱을 최신 버전으로 업데이트하세요."를 10초 보인다(같은 배너가 떠 있으면 시간만 다시 셈). 인증 전 실패이지만 이 경우만 예외로 배너를 띄운다. 디자인 §8.4 표에 이 문구를 더한다.
+
+**4. 방 ID 유출 방지(로그·보고서).** `FdLog`가 기록하는 모든 문자열 값(메시지, 예외 `toString()`, 스택 포함)과 E1 보고서 본문에서 정규식 `/v1/room/[A-Za-z0-9_-]{43}`을 `/v1/room/***`로 바꾼다. 키 이름 마스킹(`room`)과 별개로 적용한다. 테스트: 방 URL이 든 `SocketException`을 로그·보고서에 넣으면 43자 방 ID가 남지 않는다.
+
+**5. 세션 중 한도 초과.** 세션 중에 Cloudflare 한도로 소켓이 닫히면 close code로는 구별할 수 없으므로 `CONN_LOST`로 처리한다(그 다음 연결 시도에서 `RELAY_QUOTA`가 보인다). 별도 처리는 하지 않는다.
+
+**6. 한도 판정의 미확인 사항.** 다음은 Cloudflare 문서로 확인하지 못했다. 구현은 §18.3.2·§18.4.4 규칙대로 하고, 검증 단계(또는 배포 직후) 오케스트레이터가 확인해 결과서에 적는다: (a) DO 한도 초과 예외 메시지의 문구, (b) Error 1027의 HTTP 상태 코드(429·503이 아니면 §18.4.4에 그 코드를 더하는 보완 대상), (c) 수신 메시지 20:1 비율의 Free 한도 적용 여부. ㉜는 테스트(가짜 응답)로만 판정한다.
+
+**7. 테스트 주입 지점(§18.14 보완).**
+- Android `connect`: `Duration lanTimeout`, `relayTimeout`, `peerWait`(3초), `authTimeout`, `pairApprovalTimeout`(35초), `overallTimeout`(30초), `Future<RelayTransport> Function(...) connectRelayFn`. 모두 기본값 있는 인자.
+- `connectRelay`: `httpClientFactory`(DNS 실패·TLS 실패·상태 코드를 가짜로 재현), `Random`(키 생성).
+- Windows `RelayHub`: `connectRelayFn`, `Clock`/`Future<void> Function(Duration) delay`(재시도 지연), `int maxConcurrentConnects`, 망 변경 트리거 `Stream<void> networkChanges`(기본은 §7.5 재계산에서 발생).
+- `ServerController`: 승인 창 대기 시간 `Duration pairApprovalTimeout`(기본 30초)과 승인 결과를 주는 콜백 `Future<PairDecision> Function(PairRequest) askApproval`(기본은 W2 창; 위젯 테스트에서 바꿔 끼움).
+- `ClientController.isOnMobileData`(§18.6.1).
+
+**8. Worker 테스트에서 한도 초과 재현.** `index.ts`는 DO 호출을 `env.ROOM.get(id).fetch(req)`로 하고, 예외를 잡아 §18.3.2 응답으로 바꾸는 부분을 `export function relayErrorResponse(e: unknown): Response`로 분리한다. 테스트는 이 함수를 직접 부른다(예외 메시지에 `exceeded`가 있으면 503 `quota`). 실제 한도 초과는 재현하지 않는다.
+
+**9. Worker 금지 패턴(㉝ 소스 검사).** `relay/src/**/*.ts`에 다음 문자열이 없어야 한다: `ctx.storage`, `state.storage`, `this.storage`, `.sql`, `KVNamespace`, `D1Database`, `R2Bucket`, `AnalyticsEngine`, `console.`, `setTimeout`, `setInterval`, `setAlarm`. 그리고 `wrangler.toml`에 `[observability]`의 `enabled = false`, `[observability.logs]`의 `enabled = false`·`invocation_logs = false`가 있어야 한다.
+
+**10. §10과의 관계.** §10의 `wss://<worker>/room/<roomId>` 표기는 §18.3.2의 `/v1/room/<roomId>?role=…`로 대체된다.
+
+**11. 결과서 기록 항목(오케스트레이터).** 검증 때 Cloudflare 대시보드의 DO 요청 수로 "㉔ 전송 1회의 요청 소비량"과 중계 전송 속도(참고 목표 2 MB/s, J17)를 결과서에 적는다.
