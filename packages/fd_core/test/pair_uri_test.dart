@@ -21,6 +21,10 @@ void main() {
     expect(parsed.token, token);
     expect(parsed.port, 47823);
     expect(parsed.hosts, ['192.168.0.12', '10.0.0.5']);
+    expect(uri.encode(), startsWith('fd1://pair?v=2&'));
+    final v1 = uri.encode().replaceFirst('v=2', 'v=1');
+    final parsedV1 = PairUri.parse(v1);
+    expect(parsedV1.token, token, reason: 'v=1 is not QR_INVALID');
   });
 
   test('QR URI rejects invalid input', () {
@@ -36,7 +40,8 @@ void main() {
     final bad = <String>[
       'https://pair?v=1',
       'fd1://other?v=1',
-      valid.replaceFirst('v=1', 'v=2'),
+      valid.replaceFirst('v=2', 'v=3'),
+      valid.replaceFirst('v=2&', ''),
       valid.replaceFirst('p=47823', 'p=0'),
       valid.replaceFirst('p=47823', 'p=99999'),
       valid.replaceFirst(RegExp(r'h=[^&]*'), 'h='),

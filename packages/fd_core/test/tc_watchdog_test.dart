@@ -5,18 +5,14 @@ import 'dart:typed_data';
 import 'package:fd_core/fd_core.dart';
 import 'package:test/test.dart';
 
-/// §6.6 / ⑥: 15 s of silence must become CONN_LOST by 16 s.
-///
-/// `watchdogTimeout` is injectable, so the suite uses 1.5 s (10×). The check
-/// period is a fixed 1 s timer and is not injectable — the spec's +1 s is that
-/// period, so it is not scaled below 1 s. A dead peer's socket close is capped
-/// at 300 ms and can stack on the next tick when the injected timeout is not
-/// aligned with it. 400 ms is runner slack under a parallel `dart test`.
+/// §18.8 / ⑥: 13 s of silence must become CONN_LOST, and the 500 ms tick
+/// may add at most 0.5 s. Both are injectable, so the suite scales them 10×.
+/// 400 ms is runner slack under a parallel `dart test`. The unscaled bound
+/// (13.5 s) stays inside the 15 s user-visible limit.
 const _scale = 10;
-final _timeout = Duration(milliseconds: 15000 ~/ _scale);
-final _allowance = const Duration(seconds: 1) +
-    const Duration(milliseconds: 300) +
-    const Duration(milliseconds: 400);
+final _timeout = Duration(milliseconds: 13000 ~/ _scale);
+final _tick = Duration(milliseconds: 500 ~/ _scale);
+final _allowance = _tick + const Duration(milliseconds: 400);
 
 /// Drops inbound frames after the handshake and never completes [close] or
 /// [done]. That is a peer whose Wi-Fi died: TCP close blocks, and only the
@@ -94,6 +90,7 @@ Future<void> _expectSilence({required bool windowsSide}) async {
     identity: identity,
     pingInterval: const Duration(seconds: 30),
     watchdogTimeout: windowsSide ? _timeout : const Duration(seconds: 30),
+    watchdogTick: _tick,
   );
   final clientFuture = SecureSession.connect(
     transport: clientTransport,
@@ -101,6 +98,7 @@ Future<void> _expectSilence({required bool windowsSide}) async {
     serverStaticPub: await identity.publicKey(),
     pingInterval: const Duration(seconds: 30),
     watchdogTimeout: windowsSide ? const Duration(seconds: 30) : _timeout,
+    watchdogTick: _tick,
   );
   final server = await serverFuture;
   final client = await clientFuture;
@@ -111,9 +109,9 @@ Future<void> _expectSilence({required bool windowsSide}) async {
   final error = await session.closed.timeout(
     _timeout + _allowance + const Duration(seconds: 3),
     onTimeout: () => throw TestFailure(
-      'silence of ${_timeout.inMilliseconds} ms (scaled 15 s) did not become '
+      'silence of ${_timeout.inMilliseconds} ms (scaled 13 s) did not become '
       'CONN_LOST within ${_timeout.inMilliseconds + _allowance.inMilliseconds} ms '
-      '(scaled 16 s) on the ${windowsSide ? 'Windows' : 'Android'} side',
+      '(scaled 13.5 s) on the ${windowsSide ? 'Windows' : 'Android'} side',
     ),
   );
   final elapsed = DateTime.now().difference(silentAt);
@@ -121,7 +119,7 @@ Future<void> _expectSilence({required bool windowsSide}) async {
   expect(
     elapsed.inMilliseconds,
     greaterThanOrEqualTo(_timeout.inMilliseconds - 50),
-    reason: 'CONN_LOST before the 15 s silence (scaled)',
+    reason: 'CONN_LOST before the 13 s silence (scaled)',
   );
   expect(
     elapsed.inMilliseconds,
@@ -129,7 +127,8 @@ Future<void> _expectSilence({required bool windowsSide}) async {
     reason:
         'elapsed ${elapsed.inMilliseconds} ms, limit '
         '${_timeout.inMilliseconds + _allowance.inMilliseconds} ms '
-        '(injected ${ _timeout.inMilliseconds} ms for 15 s, +1 s tick, '
+        '(injected ${_timeout.inMilliseconds} ms for 13 s, '
+        '${_tick.inMilliseconds} ms tick for 500 ms, '
         '${windowsSide ? 'Windows' : 'Android'})',
   );
   // Stop the other side so its 30 s timers do not hold the isolate.
@@ -139,13 +138,13 @@ Future<void> _expectSilence({required bool windowsSide}) async {
 
 void main() {
   test(
-    'TC-52 client silence of 15s scaled becomes CONN_LOST within 15s+1s',
+    'TC-52 client silence of 13s scaled becomes CONN_LOST within 13s+0.5s',
     () => _expectSilence(windowsSide: false),
     timeout: const Timeout(Duration(seconds: 20)),
   );
 
   test(
-    'TC-52 Windows detects a silent phone within 15s+1s scaled',
+    'TC-52 Windows detects a silent phone within 13s+0.5s scaled',
     () => _expectSilence(windowsSide: true),
     timeout: const Timeout(Duration(seconds: 20)),
   );

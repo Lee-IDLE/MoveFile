@@ -33,7 +33,8 @@ void main() {
     expect(parsed.port, 47823);
     expect(parsed.hosts, hasLength(4));
     expect(parsed.hosts, uri.hosts);
-    expect(uri.encode(), startsWith('fd1://pair?v=1'));
+    expect(uri.encode(), startsWith('fd1://pair?v=2&'));
+    expect(uri.encode(), contains('v=2'));
   });
 
   test('TC-02 invalid URI is QR_INVALID', () {
@@ -41,7 +42,8 @@ void main() {
     final cases = <String>[
       'https://pair?v=1',
       'fd1://other?v=1',
-      valid.replaceFirst('v=1', 'v=2'),
+      valid.replaceFirst('v=2', 'v=3'),
+      valid.replaceFirst('v=2&', ''),
       valid.replaceFirst(
         'k=${b64urlEncode(publicKey)}',
         'k=${b64urlEncode(publicKey.sublist(0, 31))}',
@@ -167,15 +169,24 @@ void main() {
     socket.listen((event) {
       if (event is String) text.add(event);
     });
-    socket.add(jsonEncode({
-      'type': 'hello',
-      'v': 2,
-      'e': b64urlEncode(randomBytes(32)),
-      's': b64urlEncode(randomBytes(32)),
-    }));
-    await socket.done.timeout(const Duration(seconds: 5));
-    expect(socket.closeCode, 4002);
-    expect(text.join(), contains('PROTO_VERSION'));
+    for (final version in [1, 3]) {
+      text.clear();
+      final probe = await WebSocket.connect('ws://127.0.0.1:${http.port}/fd');
+      addTearDown(() => probe.close());
+      final seen = <String>[];
+      probe.listen((event) {
+        if (event is String) seen.add(event);
+      });
+      probe.add(jsonEncode({
+        'type': 'hello',
+        'v': version,
+        'e': b64urlEncode(randomBytes(32)),
+        's': b64urlEncode(randomBytes(32)),
+      }));
+      await probe.done.timeout(const Duration(seconds: 5));
+      expect(probe.closeCode, 4002, reason: 'hello.v=$version');
+      expect(seen.join(), contains('PROTO_VERSION'), reason: 'hello.v=$version');
+    }
   });
 
   test('TC-22 root name rules', () {

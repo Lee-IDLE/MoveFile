@@ -819,3 +819,96 @@ SCRIPT로 확인한 부분은 이번 재테스트에서도 모두 PASS 했다. �
 TC-142는 상태 전이가 결과보다 먼저인 제품 버그로 판정해 실패를 유지했다.
 TC-53은 teardown 경쟁으로 판정해 저장 완료 대기를 넣어 해결했다.
 dart 87 PASS, flutter 98 PASS / 1 FAIL / 1 SKIP이 2회씩 동일했고 잔여 FAIL은 TC-142뿐이다.
+
+## 16. 2차 중계 테스트 (2026-11-24)
+
+날짜: 2026-11-24. 브랜치 `feat/phase2-relay`. 제품 코드는 고치지 않았다. `devin_*`는 수정하지 않았다. 커밋 없음. 연결된 폰은 건드리지 않았다. `wrangler login`/`deploy`는 실행하지 않았다.
+
+### 16.1 단계 결과
+
+`bash tool/test_all.sh`는 끝내지 못했다. flutter 스위트에 끝나지 않는 테스트(TC-205, TC-211, TC-227)가 있어 러너가 그 단계에서 멈춘다. 아래는 같은 날 따로 돌린 단계다.
+
+| 단계 | 결과 | 집계 |
+|---|---|---|
+| `npx tsc --noEmit` (relay) | PASS | 종료 코드 0 (타입 캐스트 수정 후) |
+| `npx vitest run --max-workers=1 --no-isolate` | FAIL | 6 PASS / 5 FAIL / 1 SKIP |
+| `dart test` (fd_core 전체) | FAIL | 105 PASS / 1 FAIL. 실패는 TC-240뿐 |
+| `flutter test` (tc_relay + tc_connector) | 미완료 | TC-204·206·207·220·221·225 PASS. TC-205 20초 타임아웃. TC-222·223·224 FAIL. TC-211·227은 프레임이 끝나지 않아 스위트가 그 뒤에 진행되지 않음 |
+| flutter 재실행(흔들림) | 미실시 | 스위트가 끝나지 않아 2회차를 돌리지 못했다 |
+| dart 재실행 | TC-240은 2회 모두 같은 실패. 통과 TC는 반복에서 흔들리지 않았다 |
+
+감시 회귀 `tc_watchdog_test`(13초/500 ms 스케일)는 dart 스위트 안에서 PASS.
+
+### 16.2 새 테스트
+
+가짜 중계: `packages/fd_core/test/support/fake_relay.dart` (§18.3.2·§18.3.3만으로 작성).
+
+| 파일 | TC |
+|---|---|
+| `packages/fd_core/test/tc_relay_test.dart` | TC-200, 201, 202, 203, 210, 212, 226, 230, 231, 240, 253, 280 |
+| `app/test/tc_relay_test.dart` | TC-204, 205, 206, 207, 211, 220~225, 227, 228, 232, 233, 241~248, 250~252, 255, 256, 281~283, 290~293 |
+| `relay/test/tc_relay.test.ts` | TC-257, 260~272 |
+| `app/test/tc_connector_test.dart` | TC-60~63을 중계 꺼짐(`relayBaseUrl == ''`) 경로에 연결 |
+
+### 16.3 FAIL (단언은 유지)
+
+| TC | 관찰 | 기대 | 의심 파일 (시그니처만) |
+|---|---|---|---|
+| TC-240 | 리셋된 TCP에 접속하면 로그 `relay_fail.stage=socket`인데 던진 코드는 `RELAY_UNAVAILABLE` | `SocketException`은 `NET_NO_INTERNET` (§18.4.4) | `packages/fd_core/lib/src/transport/relay_transport.dart` — `connectRelay({baseUrl, roomId, role, timeout, httpClientFactory, random})` |
+| TC-205 | `connectHost`가 8초·20초 안에 돌아오지 않음 | LAN 소켓 실패 뒤 중계로 연결, `route == relay`, A4 `중계로 연결됨` | `app/lib/android/client_controller.dart` — `connectHost`, `_connectWithRelay` |
+| TC-222 (Android 절반) | `connectPair` 결과가 `NET_PC_OFFLINE` | 주입한 승인 대기 뒤 `PAIR_TIMEOUT` | `app/lib/android/client_controller.dart` — `pairApprovalTimeout`, `_connectWithRelay` |
+| TC-223 | `pendingApproval`이 8초 안에 열리지 않음 | guest가 끊기면 승인 창이 닫히고 토큰이 바뀌며 배너 없음 | `app/lib/windows/server_controller.dart` — `askApproval`, `pendingApproval` |
+| TC-224 | 승인 대기가 열리기 전에 타임아웃 | 두 번째 pair는 `AUTH_TOKEN_INVALID`, 10초 인증 타이머로 닫히지 않음 | `app/lib/windows/server_controller.dart` — `_acceptTransport`, `_handleAuth` |
+| TC-263 | 텍스트·바이너리가 상대에 도착하지 않고 5초 타임아웃 | 종류와 바이트 그대로 양방향 전달 | `relay/src/room.ts` — `webSocketMessage` |
+| TC-264 | 1 MiB 전달 대기 5초 타임아웃 | 1,048,576 B 전달, 1,048,577 B는 close 1009 | `relay/src/room.ts` — `webSocketMessage` |
+| TC-266 | role 교체 시나리오 20초 타임아웃 | 옛 소켓 4101, 반대 role 4102, 새 소켓은 전달 유지 | `relay/src/room.ts` — `fetch`, `webSocketClose` |
+| TC-267 | close code 전파 20초 타임아웃 | 1000·4000~4005 그대로, 1001·코드 없음은 4104 | `relay/src/room.ts` — `webSocketClose` |
+| TC-269 | hibernation 뒤 전달 20초 타임아웃 | `evictDurableObject` 뒤에도 전달·4101/4102·4001 전파 | `relay/src/room.ts` — attachment/tag 복원 |
+
+TC-257의 `limit` 문구 → `quota`는 vitest에서 PASS(§18.3.2). TC-240의 소켓 매핑만 실패로 남겼다.
+
+### 16.4 이번 실행에서 확인한 PASS
+
+fd_core: TC-200, 201, 202, 203, 210, 212, 226, 230, 231, 253, 280. 기존 TC-01·TC-02·TC-18·TC-52(감시)도 새 기대값으로 PASS.
+
+app (부분): TC-204, 206, 207, 220, 221, 225.
+
+relay: TC-257, 260, 261, 262, 265, 268, 270, 271.
+
+### 16.5 SKIP
+
+| TC | 사유 |
+|---|---|
+| TC-272 | 테스트 불가: 주입 지점 없음 (workerd에 `child_process` 없음). 판정은 `npx tsc --noEmit`이며 2026-11-24에 PASS |
+
+### 16.6 기존 테스트 변경 (old → new)
+
+| 테스트 | old | new |
+|---|---|---|
+| `pair_uri_test` 왕복 | `v` 미검사 | `encode`가 `fd1://pair?v=2&`로 시작. `v=1`은 `QR_INVALID`가 아님 |
+| `pair_uri_test` 거절 | `v=2` → `QR_INVALID` | `v=3`와 `v` 없음 → `QR_INVALID` |
+| `tc_core_test` TC-01 | `fd1://pair?v=1` | `fd1://pair?v=2&` |
+| `tc_core_test` TC-02 | `v=2` → `QR_INVALID` | `v=3`와 `v` 없음 → `QR_INVALID` |
+| `tc_core_test` TC-18 | `hello.v=2` → 4002 `PROTO_VERSION` | `hello.v=1`과 `v=3` → 4002 `PROTO_VERSION` |
+| `tc_watchdog_test` TC-52 | 15초, 틱 1초(주입 불가) | 13초, 틱 500 ms를 10배 축소. 여유는 틱 1회 + 400 ms |
+| `widget_test` | `CONN_LOST`에 '연결이 끊어졌습니다' 포함 | 설계 §18.9 문구 전체. `PROTO_VERSION`도 §18.9 문구 전체 |
+| `tc_connector_test` TC-60~63 | `connectToHost`만 | 이름에 relay disabled를 달고, `ClientController(relayBaseUrl: '')`가 1차 코드를 내며 중계 함수를 호출하지 않는 검사를 추가. `connectToHost` 단언은 유지 |
+
+### 16.7 흔들림
+
+TC-240은 두 번 같은 코드(`RELAY_UNAVAILABLE`, 로그 stage는 나중 실행에서 `socket`)로 실패했다. 통과한 dart TC는 반복에서 다른 결과가 나오지 않았다. flutter는 스위트가 끝나지 않아 2회차를 돌리지 못했다.
+
+### 16.8 검증 이관 (㉓~㉚, §10.4)
+
+스크립트로 대신하지 않는다.
+
+- ㉓ 다른 망에서 신뢰 기기로 연결: 실제 모바일 데이터 + 사용자가 배포한 Worker.
+- ㉔ 중계로 PC → 휴대폰: SAF 실제 쓰기, 확인 창 실기기.
+- ㉕ 중계로 휴대폰 → PC: SAF 실제 읽기.
+- ㉖ 다른 망에서 첫 페어링: 실제 카메라 스캔 + PC 창.
+- ㉗ 중계 전송 중 끊김: 실제 망 차단(비행기 모드).
+- ㉘ 연결 불가 안내: 실제 인터넷 끊김·PC 앱 종료.
+- ㉙ 같은 망이면 직접: 실제 같은 WiFi.
+- ㉚ 신뢰 해제 후 중계 차단: 실기기.
+- ⑥·⑪·⑲ 같은 망 회귀, ①~⑤ 간단 회귀.
+- 결과서에 적을 항목: ㉔ 전송 1회의 DO 요청 수, 중계 속도(참고 2 MB/s), 설계서 §18.16-6 미확인 사항(DO 한도 예외 문구, Error 1027 상태 코드, 수신 20:1 과금).

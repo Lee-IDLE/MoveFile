@@ -10,7 +10,14 @@ void main() {
     for (final code in FdErrorCode.values) {
       expect(errorText(code).trim(), isNotEmpty, reason: code.name);
     }
-    expect(errorText(FdErrorCode.CONN_LOST), contains('연결이 끊어졌습니다'));
+    expect(
+      errorText(FdErrorCode.CONN_LOST),
+      '연결이 끊어졌습니다. 네트워크 연결을 확인한 뒤 다시 연결하세요.',
+    );
+    expect(
+      errorText(FdErrorCode.PROTO_VERSION),
+      '앱 버전이 맞지 않습니다. 상대 기기의 앱을 최신 버전으로 업데이트하세요.',
+    );
     expect(errorText(FdErrorCode.AUTH_TOKEN_INVALID), contains('QR'));
     expect(errorText(FdErrorCode.NET_DIFFERENT_NETWORK), contains('같은 WiFi'));
   });
