@@ -13,9 +13,12 @@ import '../ui/error_text.dart';
 import '../ui/theme.dart';
 import '../ui/widgets/empty_state.dart';
 import '../ui/widgets/info_banner.dart';
+import '../ui/widgets/route_badge.dart';
 import '../ui/widgets/section_card.dart';
 import '../ui/widgets/status_dot.dart';
 import '../ui/widgets/transfer_progress_view.dart';
+import 'pair_approval_dialog.dart';
+import 'relay_hub.dart';
 import 'server_controller.dart';
 
 const String kAppVersion = '0.1.0';
@@ -31,18 +34,44 @@ class WindowsMainScreen extends StatefulWidget {
 
 class _WindowsMainScreenState extends State<WindowsMainScreen>
     with WidgetsBindingObserver {
+  bool _approvalOpen = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_keepFrames);
+    widget.controller.addListener(_onApprovalChanged);
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onApprovalChanged);
     widget.controller.removeListener(_keepFrames);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// §18.5.4: W2 is driven by the controller so tests can inject a decision.
+  void _onApprovalChanged() {
+    final request = widget.controller.pendingApproval;
+    if (request == null || _approvalOpen) return;
+    _approvalOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _approvalOpen = false;
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PairApprovalDialog(
+          controller: widget.controller,
+          request: request,
+        ),
+      );
+      _approvalOpen = false;
+    });
   }
 
   /// §16.4: a minimized window puts the framework in `hidden`, which disables
@@ -101,6 +130,18 @@ class _WindowsMainScreenState extends State<WindowsMainScreen>
                     message: "Windows 방화벽 창이 뜨면 '개인 네트워크'를 허용하세요. 휴대폰에서 연결되지 않으면 방화벽 설정을 확인하세요.",
                     actionLabel: '닫기',
                     onAction: controller.dismissFirewallBanner,
+                  ),
+                ),
+              if (controller.versionBannerVisible)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.s6,
+                    vertical: AppTokens.s2,
+                  ),
+                  child: InfoBanner(
+                    kind: BannerKind.warning,
+                    message:
+                        '앱 버전이 맞지 않는 휴대폰이 연결을 시도했습니다. 휴대폰의 앱을 최신 버전으로 업데이트하세요.',
                   ),
                 ),
               if (controller.bannerCode != null)
@@ -192,6 +233,12 @@ class _TopBar extends StatelessWidget {
           Text('FolderDownload', style: theme.textTheme.titleLarge),
           const Spacer(),
           StatusLabel(kind: kind, text: label),
+          if ((controller.state == ServerState.connected ||
+                  controller.state == ServerState.transferring) &&
+              controller.sessionRoute != null) ...[
+            const SizedBox(width: AppTokens.s2),
+            RouteBadge(route: controller.sessionRoute!),
+          ],
           const SizedBox(width: AppTokens.s4),
           TextButton(
             onPressed: () {
@@ -267,23 +314,54 @@ class _ConnectionCard extends StatelessWidget {
       final remaining = controller.tokenRemaining;
       final countdown =
           '${remaining.inMinutes}:${(remaining.inSeconds % 60).toString().padLeft(2, '0')} 후 새로고침';
+      final approving = controller.pendingApproval != null;
+      final pair = controller.pairLink;
+      final pairUnavailable = pair != null &&
+          (pair.state == RoomLinkState.quota ||
+              (pair.state == RoomLinkState.offline &&
+                  DateTime.now().difference(pair.stateSince) >
+                      const Duration(seconds: 10)));
       body = Column(
         children: [
-          Container(
-            color: Colors.white,
-            padding: const EdgeInsets.all(AppTokens.s4),
-            child: QrImageView(
-              data: controller.pairUri!.encode(),
-              version: QrVersions.auto,
-              errorCorrectionLevel: QrErrorCorrectLevel.M,
-              size: 240,
-              backgroundColor: Colors.white,
+          Opacity(
+            opacity: approving ? 0.3 : 1,
+            child: Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(AppTokens.s4),
+              child: QrImageView(
+                data: controller.pairUri!.encode(),
+                version: QrVersions.auto,
+                errorCorrectionLevel: QrErrorCorrectLevel.M,
+                size: 240,
+                backgroundColor: Colors.white,
+              ),
             ),
           ),
           const SizedBox(height: AppTokens.s3),
           Text('Android 앱에서 스캔하세요', style: theme.textTheme.bodyMedium),
           const SizedBox(height: AppTokens.s1),
-          Text(countdown, style: secondary),
+          Text(
+            approving ? '연결 요청을 확인하는 중입니다' : countdown,
+            style: secondary,
+          ),
+          if (controller.relayOn)
+            Padding(
+              padding: const EdgeInsets.only(top: AppTokens.s1),
+              child: pairUnavailable
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.cloud_off,
+                          size: 14,
+                          color: context.tokens.warning,
+                        ),
+                        const SizedBox(width: AppTokens.s1),
+                        Text('같은 WiFi에서만 스캔할 수 있습니다', style: secondary),
+                      ],
+                    )
+                  : Text('다른 네트워크에서도 스캔할 수 있습니다', style: secondary),
+            ),
           Text(
             '${controller.hosts.isEmpty ? '' : controller.hosts.first}:${controller.port}',
             style: secondary,
@@ -324,34 +402,83 @@ class _TrustedCard extends StatelessWidget {
             )
           : Column(
               children: [
-                for (final device in devices)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: AppTokens.s1),
-                    child: Row(
-                      children: [
-                        StatusDot(
-                          kind: controller.connectedDeviceId == device.deviceId
-                              ? StatusKind.connected
-                              : StatusKind.idle,
-                        ),
-                        const SizedBox(width: AppTokens.s2),
-                        Expanded(
-                          child: Text(
-                            controller.connectedDeviceId == device.deviceId
-                                ? '${device.name} 연결됨'
-                                : device.name,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => _confirmRevoke(context, device),
-                          child: const Text('해제'),
-                        ),
-                      ],
-                    ),
-                  ),
+                for (final device in devices) _deviceRow(context, device),
               ],
             ),
+    );
+  }
+
+  /// §18.16-2: first matching line from the top wins.
+  Widget _deviceRow(BuildContext context, TrustedDevice device) {
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final connected =
+        controller.connectedDeviceId == device.deviceId &&
+        controller.sessionRoute != null;
+    final link = controller.roomLinkFor(device.deviceId);
+    var kind = StatusKind.idle;
+    String? subtitle;
+
+    if (connected) {
+      kind = StatusKind.connected;
+      subtitle = controller.sessionRoute == ConnRoute.relay
+          ? '연결됨 · 중계'
+          : '연결됨 · 직접';
+    } else if (link != null) {
+      final age = DateTime.now().difference(link.stateSince);
+      switch (link.state) {
+        case RoomLinkState.quota:
+          kind = StatusKind.lost;
+          subtitle = '원격 대기 안 됨 · 오늘 중계 사용량을 모두 썼습니다';
+        case RoomLinkState.offline:
+          if (link.rateLimited) {
+            kind = StatusKind.connecting;
+            subtitle = '원격 대기 준비 중…';
+          } else if (age > const Duration(seconds: 10)) {
+            kind = StatusKind.lost;
+            subtitle = '원격 대기 안 됨 · 인터넷 연결을 확인하세요';
+          } else {
+            kind = StatusKind.connecting;
+            subtitle = '원격 대기 준비 중…';
+          }
+        case RoomLinkState.waiting:
+        case RoomLinkState.inSession:
+          subtitle = '원격 대기 중';
+        case RoomLinkState.connecting:
+          kind = StatusKind.connecting;
+          subtitle = '원격 대기 준비 중…';
+      }
+    } else if (controller.connectedDeviceId == device.deviceId) {
+      kind = StatusKind.connected;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppTokens.s1),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: AppTokens.s2),
+            child: StatusDot(kind: kind),
+          ),
+          const SizedBox(width: AppTokens.s2),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(device.name, overflow: TextOverflow.ellipsis),
+                if (subtitle != null) Text(subtitle, style: secondary),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: () => _confirmRevoke(context, device),
+            child: const Text('해제'),
+          ),
+        ],
+      ),
     );
   }
 

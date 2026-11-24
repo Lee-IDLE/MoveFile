@@ -89,7 +89,7 @@ class FdLog {
     Map<String, Object?> data,
     FdLevel level,
   ) {
-    const secretKeys = {'token', 'key', 'priv', 'secret'};
+    const secretKeys = {'token', 'key', 'priv', 'secret', 'room'};
     const idKeys = {'deviceId', 'publicKey', 'peer', 'id'};
     const pathKeys = {'path', 'p', 'current', 'currentPath', 'root'};
     final result = <String, Object?>{};
@@ -101,6 +101,8 @@ class FdLog {
         result[key] = '***';
       } else if (idKeys.contains(key) && value is String && value.length > 6) {
         result[key] = '${value.substring(0, 4)}…${value.substring(value.length - 2)}';
+      } else if (value is String) {
+        result[key] = maskRoomPaths(value);
       } else {
         result[key] = value;
       }
@@ -108,3 +110,9 @@ class FdLog {
     return result;
   }
 }
+
+final RegExp _roomPath = RegExp(r'/v1/room/[A-Za-z0-9_-]{43}');
+
+/// §18.16-4: the room ID is a secret; strip it from any logged string.
+String maskRoomPaths(String value) =>
+    value.replaceAllMapped(_roomPath, (_) => '/v1/room/***');

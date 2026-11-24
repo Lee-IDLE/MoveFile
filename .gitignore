@@ -2,6 +2,10 @@
 build/
 .dart_tool/
 
+# Relay (Cloudflare Worker)
+relay/node_modules/
+relay/.wrangler/
+
 # Android signing (never commit)
 android/key.properties
 *.jks

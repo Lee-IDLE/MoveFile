@@ -20,7 +20,7 @@ class PairUri {
   final int port;
   final List<String> hosts;
 
-  String encode() => 'fd1://pair?v=1'
+  String encode() => 'fd1://pair?v=2'
       '&id=$deviceId'
       '&n=${Uri.encodeComponent(name)}'
       '&k=${b64urlEncode(publicKey)}'
@@ -39,7 +39,10 @@ class PairUri {
       throw const FdError(FdErrorCode.QR_INVALID);
     }
     final q = uri.queryParameters;
-    if (q['v'] != '1') throw const FdError(FdErrorCode.QR_INVALID);
+    // §18.7: v2 reads both; a v1 peer then fails the hello with PROTO_VERSION.
+    if (q['v'] != '1' && q['v'] != '2') {
+      throw const FdError(FdErrorCode.QR_INVALID);
+    }
 
     final id = q['id'];
     final name = q['n'];

@@ -7,10 +7,13 @@ import 'package:cryptography/cryptography.dart';
 import '../protocol/error_codes.dart';
 
 class SessionKeys {
-  const SessionKeys({required this.a2w, required this.w2a});
+  const SessionKeys({required this.a2w, required this.w2a, required this.th});
 
   final Uint8List a2w;
   final Uint8List w2a;
+
+  /// Handshake transcript hash, shared by both sides (§18.5.4 confirm code).
+  final Uint8List th;
 }
 
 /// §6.3 key derivation. [isClient] is true on Android.
@@ -74,6 +77,7 @@ Future<SessionKeys> deriveSessionKeys({
   return SessionKeys(
     a2w: Uint8List.fromList(okm.sublist(0, 32)),
     w2a: Uint8List.fromList(okm.sublist(32, 64)),
+    th: Uint8List.fromList(th),
   );
 }
 

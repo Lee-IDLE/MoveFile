@@ -141,14 +141,46 @@ class _ConnectingScreenState extends State<ConnectingScreen> {
             final target = controller.lastPair?.hosts.firstOrNull ??
                 (controller.lastHost?.hosts.firstOrNull) ??
                 '';
+            final theme = Theme.of(context);
+            final secondary = theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            );
+            final approval = controller.stage == ConnectStage.approval;
             return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: AppTokens.s4),
-                  Text('PC에 연결하는 중…${target.isEmpty ? '' : ' ($target)'}'),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.all(AppTokens.s4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!approval) ...[
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: AppTokens.s4),
+                    ],
+                    Text(
+                      approval
+                          ? 'PC 화면에서 [허용]을 눌러 주세요'
+                          : controller.stage == ConnectStage.relay
+                              ? '중계 서버로 연결하는 중…'
+                              : 'PC에 연결하는 중…${target.isEmpty ? '' : ' ($target)'}',
+                    ),
+                    if (approval) ...[
+                      const SizedBox(height: AppTokens.s4),
+                      Text('확인 코드', style: secondary),
+                      const SizedBox(height: AppTokens.s1),
+                      Text(
+                        controller.approvalCode ?? '----',
+                        style: tabularFigures(theme.textTheme.headlineSmall!),
+                      ),
+                      const SizedBox(height: AppTokens.s1),
+                      Text('PC 화면의 확인 코드와 같은지 확인하세요', style: secondary),
+                      const SizedBox(height: AppTokens.s1),
+                      Text(
+                        '${controller.approvalSeconds}초 남음',
+                        style: tabularFigures(secondary!),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             );
           },

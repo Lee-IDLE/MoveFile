@@ -142,6 +142,19 @@ class AuthOk extends Message {
       };
 }
 
+/// §18.7: Windows asks the phone to wait for the remote pairing approval.
+class PairPending extends Message {
+  const PairPending({required this.timeoutSec});
+
+  final int timeoutSec;
+
+  @override
+  String get type => 'pair_pending';
+
+  @override
+  Map<String, Object?> toJson() => {'type': type, 'timeoutSec': timeoutSec};
+}
+
 class ErrorMsg extends Message {
   const ErrorMsg({required this.code, this.msg});
 
@@ -608,6 +621,8 @@ Message decodeControlJson(Map<String, dynamic> json) {
       );
     case 'error':
       return ErrorMsg(code: _code(json, 'code'), msg: _optStr(json, 'msg'));
+    case 'pair_pending':
+      return PairPending(timeoutSec: _int(json, 'timeoutSec'));
     case 'ping':
       return Ping(ts: _int(json, 'ts'));
     case 'pong':

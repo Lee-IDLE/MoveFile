@@ -93,6 +93,9 @@ String redactForReport(
 }) {
   var out = text;
 
+  // §18.16-4: the relay room ID is a secret and must not reach a report.
+  out = out.replaceAllMapped(_roomPath, (_) => '/v1/room/***');
+
   final pcs = List<String>.of(ctx.pcNames);
   final devices = List<String>.of(ctx.deviceNames);
   for (final match in _nameKeys.allMatches(out)) {
@@ -135,6 +138,7 @@ String redactForReport(
 }
 
 final RegExp _nameKeys = RegExp(r'"(name|deviceName)"\s*:\s*"((?:[^"\\]|\\.)*)"');
+final RegExp _roomPath = RegExp(r'/v1/room/[A-Za-z0-9_-]{43}');
 final RegExp _ipv4 = RegExp(r'\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b');
 final RegExp _contentUri = RegExp(r'content://[^\s"<>]+');
 final RegExp _windowsPath = RegExp(r'[A-Za-z]:\\[^\s"<>|]*');

@@ -14,7 +14,7 @@ import '../protocol/messages.dart';
 import '../transport/transport.dart';
 import '../util/bytes.dart';
 
-const int kProtocolVersion = 1;
+const int kProtocolVersion = 2;
 const int _maxMessageBytes = 1024 * 1024;
 
 /// Handshake + frame encryption + keep-alive (§6).
@@ -25,6 +25,7 @@ class SecureSession {
     this._isClient,
     this._pingInterval,
     this._watchdogTimeout,
+    this._watchdogTick,
   ) {
     // Handshake completers are only awaited on one side; keep the other side's
     // error from surfacing as an unhandled async error.
@@ -44,7 +45,8 @@ class SecureSession {
     required Identity identity,
     required Uint8List serverStaticPub,
     Duration pingInterval = const Duration(seconds: 5),
-    Duration watchdogTimeout = const Duration(seconds: 15),
+    Duration watchdogTimeout = const Duration(seconds: 13),
+    Duration watchdogTick = const Duration(milliseconds: 500),
   }) async {
     final session = SecureSession._(
       transport,
@@ -52,6 +54,7 @@ class SecureSession {
       true,
       pingInterval,
       watchdogTimeout,
+      watchdogTick,
     );
     session._peerStaticPub = serverStaticPub;
     await session._clientHandshake(serverStaticPub);
@@ -62,7 +65,8 @@ class SecureSession {
     required Transport transport,
     required Identity identity,
     Duration pingInterval = const Duration(seconds: 5),
-    Duration watchdogTimeout = const Duration(seconds: 15),
+    Duration watchdogTimeout = const Duration(seconds: 13),
+    Duration watchdogTick = const Duration(milliseconds: 500),
   }) async {
     final session = SecureSession._(
       transport,
@@ -70,6 +74,7 @@ class SecureSession {
       false,
       pingInterval,
       watchdogTimeout,
+      watchdogTick,
     );
     await session._serverHandshake();
     return session;
@@ -80,9 +85,12 @@ class SecureSession {
   final bool _isClient;
   final Duration _pingInterval;
   final Duration _watchdogTimeout;
+  final Duration _watchdogTick;
 
   final StreamController<Message> _messages =
       StreamController<Message>.broadcast();
+  final List<Message> _early = [];
+  bool _messagesClaimed = false;
   final Completer<FdError?> _closed = Completer<FdError?>();
   final Completer<Hello> _hello = Completer<Hello>();
   final Completer<Object> _helloAck = Completer<Object>();
@@ -92,6 +100,7 @@ class SecureSession {
   FrameCipher? _outCipher;
   FrameCipher? _inCipher;
   Uint8List? _peerStaticPub;
+  Uint8List? _transcriptHash;
   Timer? _pingTimer;
   Timer? _watchdog;
   Future<void> _sendChain = Future<void>.value();
@@ -107,7 +116,29 @@ class SecureSession {
   FdError? _closeError;
   FdErrorCode? _lastError;
 
-  Stream<Message> get messages => _messages.stream;
+  Stream<Message> get messages {
+    if (!_messagesClaimed) {
+      _messagesClaimed = true;
+      // A frame can arrive between the handshake and the first listener;
+      // a broadcast stream would drop it. Flush after `listen` is attached.
+      scheduleMicrotask(() {
+        for (final message in _early) {
+          if (!_messages.isClosed) _messages.add(message);
+        }
+        _early.clear();
+      });
+    }
+    return _messages.stream;
+  }
+
+  void _emit(Message message) {
+    if (_messages.isClosed) return;
+    if (_messagesClaimed) {
+      _messages.add(message);
+    } else {
+      _early.add(message);
+    }
+  }
 
   Future<FdError?> get closed => _closed.future;
 
@@ -116,6 +147,9 @@ class SecureSession {
   bool get isClosed => _closed.isCompleted;
 
   Uint8List? get peerStaticPublicKey => _peerStaticPub;
+
+  /// §18.5.4: both sides derive the same 4-digit approval code from this.
+  Uint8List get transcriptHash => _transcriptHash ?? Uint8List(0);
 
   /// Call after the auth exchange so decrypt failures close with 4001.
   void markAuthenticated() => _authenticated = true;
@@ -146,6 +180,7 @@ class SecureSession {
       remoteEphemeralPub: helloAck.e,
       remoteStaticPub: serverStaticPub,
     );
+    _transcriptHash = keys.th;
     _outCipher = FrameCipher(key: keys.a2w, direction: directionAndroidToWindows);
     _inCipher = FrameCipher(key: keys.w2a, direction: directionWindowsToAndroid);
     _start();
@@ -177,6 +212,7 @@ class SecureSession {
       remoteEphemeralPub: hello.e,
       remoteStaticPub: hello.s,
     );
+    _transcriptHash = keys.th;
     _outCipher = FrameCipher(key: keys.w2a, direction: directionWindowsToAndroid);
     _inCipher = FrameCipher(key: keys.a2w, direction: directionAndroidToWindows);
     _start();
@@ -189,7 +225,7 @@ class SecureSession {
       if (_closing || _closed.isCompleted) return;
       unawaited(send(Ping(ts: DateTime.now().millisecondsSinceEpoch)).catchError((_) {}));
     });
-    _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
+    _watchdog = Timer.periodic(_watchdogTick, (_) {
       if (_closing || _closed.isCompleted) return;
       if (DateTime.now().difference(_lastFrameAt) >= _watchdogTimeout) {
         unawaited(_closeWith(1001, FdErrorCode.CONN_LOST));
@@ -330,11 +366,11 @@ class SecureSession {
     if (message is Pong) return;
     if (message is ErrorMsg) _lastError = message.code;
     if (message is Bye) {
-      if (!_messages.isClosed) _messages.add(message);
+      _emit(message);
       await _closeWith(4000, null);
       return;
     }
-    if (!_messages.isClosed) _messages.add(message);
+    _emit(message);
   }
 
   Future<void> send(Message message) {
@@ -406,6 +442,7 @@ class SecureSession {
 
   FdError? _mapCloseCode(int? code) {
     switch (code) {
+      case 1000:
       case 4000:
         return null;
       case 4001:

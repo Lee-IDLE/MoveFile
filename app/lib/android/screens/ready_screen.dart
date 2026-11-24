@@ -85,6 +85,10 @@ class _ReadyScreenState extends State<ReadyScreen> {
   }
 
   Future<void> _import() async {
+    if (!await _confirmMobileData(widget.controller.shareInfo?.bytes ?? 0)) {
+      return;
+    }
+    if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => TransferScreen(controller: widget.controller),
@@ -92,8 +96,43 @@ class _ReadyScreenState extends State<ReadyScreen> {
     );
   }
 
+  /// §18.6.1: ask every time a relay session runs on mobile data.
+  Future<bool> _confirmMobileData(int bytes) async {
+    final controller = widget.controller;
+    if (!await controller.usingMobileData()) return true;
+    if (!mounted) return false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('모바일 데이터 사용'),
+        content: Text(
+          '모바일 데이터로 약 ${formatBytes(bytes)}를 주고받습니다. '
+          '통신 요금이 발생할 수 있습니다. 계속할까요?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('계속'),
+          ),
+        ],
+      ),
+    );
+    FdLog.info('ui', 'mobile_data_confirm', {
+      'result': confirmed == true ? 'continue' : 'cancel',
+    });
+    return confirmed == true;
+  }
+
   Future<void> _send() async {
     final controller = widget.controller;
+    if (!await _confirmMobileData(controller.sender.shareInfo.bytes)) {
+      return;
+    }
+    if (!mounted) return;
     final code = await controller.beginSend();
     if (!mounted) return;
     if (code == null) {
@@ -164,6 +203,31 @@ class _ReadyScreenState extends State<ReadyScreen> {
                 controller.state == ConnState.transferring;
             return Column(
               children: [
+                if (controller.route == ConnRoute.relay)
+                  Container(
+                    height: 28,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppTokens.s4,
+                    ),
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.cloud,
+                          size: 14,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: AppTokens.s1),
+                        Text(
+                          '중계로 연결됨',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppTokens.s4,

@@ -21,6 +21,18 @@ String errorText(FdErrorCode code, {TransferDirection? direction}) {
     }
   }
   switch (code) {
+    case FdErrorCode.NET_NO_INTERNET:
+      return '인터넷에 연결되어 있지 않습니다. WiFi나 모바일 데이터를 켠 뒤 다시 시도하세요.';
+    case FdErrorCode.NET_PC_OFFLINE:
+      return 'PC에 연결할 수 없습니다. PC에서 앱이 실행 중인지 확인하세요.';
+    case FdErrorCode.RELAY_UNAVAILABLE:
+      return '중계 서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.';
+    case FdErrorCode.RELAY_QUOTA:
+      return '오늘 중계 사용량을 모두 썼습니다. PC와 같은 WiFi에서 연결하거나 오전 9시 이후에 다시 시도하세요.';
+    case FdErrorCode.PAIR_REJECTED:
+      return 'PC에서 연결을 거부했습니다.';
+    case FdErrorCode.PAIR_TIMEOUT:
+      return 'PC에서 30초 안에 허용하지 않았습니다. QR을 다시 스캔하세요.';
     case FdErrorCode.NET_NO_WIFI:
       return '휴대폰이 WiFi에 연결되어 있지 않습니다. PC와 같은 WiFi에 연결한 뒤 다시 시도하세요.';
     case FdErrorCode.NET_DIFFERENT_NETWORK:
@@ -32,9 +44,9 @@ String errorText(FdErrorCode code, {TransferDirection? direction}) {
     case FdErrorCode.SERVER_BIND_FAILED:
       return '연결 대기를 시작할 수 없습니다(포트 47823~47829 사용 중).';
     case FdErrorCode.CONN_LOST:
-      return '연결이 끊어졌습니다. 같은 WiFi에 있는지 확인한 뒤 다시 연결하세요.';
+      return '연결이 끊어졌습니다. 네트워크 연결을 확인한 뒤 다시 연결하세요.';
     case FdErrorCode.PROTO_VERSION:
-      return '앱 버전이 맞지 않습니다. 두 기기의 앱을 최신 버전으로 업데이트하세요.';
+      return '앱 버전이 맞지 않습니다. 상대 기기의 앱을 최신 버전으로 업데이트하세요.';
     case FdErrorCode.PROTO_BAD_FRAME:
       return '통신 오류가 발생했습니다. 다시 연결하세요.';
     case FdErrorCode.AUTH_TOKEN_INVALID:

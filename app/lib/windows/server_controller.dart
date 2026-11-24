@@ -8,11 +8,30 @@ import 'package:path_provider/path_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../common/crash_capture.dart';
+import '../common/relay_config.dart';
 import '../common/settings_store.dart';
 import '../common/trusted_store.dart';
 import 'net_candidates.dart';
+import 'relay_hub.dart';
 
 enum ServerState { starting, listening, connected, transferring, error }
+
+/// §18.5.4: result of the W2 approval window.
+enum PairDecision { allow, reject, timeout, cancelled }
+
+class PairRequest {
+  const PairRequest({
+    required this.deviceName,
+    required this.confirmCode,
+    required this.timeout,
+  });
+
+  final String deviceName;
+  final String confirmCode;
+  final Duration timeout;
+}
+
+typedef PairApproval = Future<PairDecision> Function(PairRequest request);
 
 class ServerController extends ChangeNotifier {
   ServerController({
@@ -21,6 +40,11 @@ class ServerController extends ChangeNotifier {
     required this.trusted,
     this.hostCandidates = netCandidates,
     this.defaultReceiveDir,
+    this.pairApprovalTimeout = const Duration(seconds: 30),
+    this.askApproval,
+    this.relayHub,
+    this.relayBaseUrl = kRelayBaseUrl,
+    this.relayConnect,
   });
 
   final Identity identity;
@@ -30,7 +54,19 @@ class ServerController extends ChangeNotifier {
 
   /// §17.10: injectable default receive folder; null = the §17.4 value.
   final String? Function()? defaultReceiveDir;
+
+  /// §18.16-7: W2 wait time and the approval source (default = the window).
+  final Duration pairApprovalTimeout;
+  final PairApproval? askApproval;
+
+  /// §18.14: relay address and connect function injection points.
+  final String relayBaseUrl;
+  final RelayConnectFn? relayConnect;
   final Sender sender = Sender();
+
+  /// §18.5.1: null when the relay is disabled (§18.3.4).
+  RelayHub? relayHub;
+  bool get relayOn => relayBaseUrl.isNotEmpty && relayHub != null;
 
   ServerState state = ServerState.starting;
   FdErrorCode? bindError;
@@ -70,6 +106,23 @@ class ServerController extends ChangeNotifier {
   bool _cancelRequested = false;
   String? _supportReceiveDir;
 
+  /// §18.5.2: path of the active session; null when not connected.
+  ConnRoute? sessionRoute;
+
+  /// §18.16-3: shown for 10 s after a v1 peer tried to connect.
+  bool versionBannerVisible = false;
+  Timer? _versionTimer;
+
+  /// §18.5.4: W2 state while a remote pairing request waits for approval.
+  PairRequest? pendingApproval;
+  int approvalSeconds = 0;
+  DateTime? _approvalDeadline;
+  Timer? _approvalTick;
+  Completer<PairDecision>? _approvalCompleter;
+  SecureSession? _approvalSession;
+  bool _approvalPending = false;
+  final Map<SecureSession, Timer> _authTimers = {};
+
   bool get qrVisible => pairUri != null && !netNoLan && bindError == null;
 
   bool get canChangeFolder =>
@@ -92,6 +145,18 @@ class ServerController extends ChangeNotifier {
   }
 
   bool get receiving => _receiver != null;
+
+  /// §18.5.6: per-device relay link state for the trusted card.
+  RoomLink? roomLinkFor(String deviceId) {
+    final hub = relayHub;
+    if (hub == null) return null;
+    for (final link in hub.trustedLinks) {
+      if (link.deviceId == deviceId) return link;
+    }
+    return null;
+  }
+
+  RoomLink? get pairLink => relayHub?.pairLink;
 
   bool get canChangeReceiveDir => state != ServerState.transferring;
 
@@ -117,6 +182,24 @@ class ServerController extends ChangeNotifier {
     deviceId = await identity.deviceId();
     publicKey = await identity.publicKey();
     await refreshHosts();
+    if (relayBaseUrl.isNotEmpty && relayHub == null) {
+      relayHub = RelayHub(
+        identity: identity,
+        baseUrl: Uri.parse(relayBaseUrl),
+        trusted: trusted,
+        connect: relayConnect,
+        onSession: (link, transport, kind) => _acceptTransport(
+          transport,
+          route: ConnRoute.relay,
+          room: kind,
+          roomDeviceId: link.deviceId,
+        ),
+      );
+    }
+    if (relayHub != null) {
+      relayHub!.addListener(notifyListeners);
+      await relayHub!.start();
+    }
     await _bind();
     sender.onChanged = () {
       _syncState();
@@ -184,23 +267,7 @@ class ServerController extends ChangeNotifier {
       final remote = request.connectionInfo?.remoteAddress.address ?? '';
       socket = await WebSocketTransformer.upgrade(request);
       FdLog.info('server', 'conn_open', {'remote': remote});
-      final session = await SecureSession.accept(
-        transport: WsTransport(socket),
-        identity: identity,
-      ).timeout(const Duration(seconds: 10));
-      FdLog.info('session', 'hello', {'v': kProtocolVersion});
-      final authTimer = Timer(const Duration(seconds: 10), () {
-        if (!identical(_session, session)) session.close(code: 4001);
-      });
-      final subscription = session.messages.listen(
-        (message) => _onSessionMessage(session, message),
-      );
-      session.closed.then((error) {
-        subscription.cancel();
-        authTimer.cancel();
-        _pending--;
-        _onSessionClosed(session, error);
-      });
+      await _acceptTransport(WsTransport(socket), route: ConnRoute.lan);
     } catch (e) {
       _pending--;
       FdLog.warn('server', 'conn_fail', {'msg': '$e'});
@@ -210,9 +277,75 @@ class ServerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _onSessionMessage(SecureSession session, Message message) async {
+  /// §18.5.2: LAN and relay share everything after the upgrade.
+  Future<void> _acceptTransport(
+    Transport transport, {
+    required ConnRoute route,
+    RoomKind? room,
+    String? roomDeviceId,
+  }) async {
+    final counted = route == ConnRoute.lan;
+    final SecureSession session;
+    try {
+      session = await SecureSession.accept(
+        transport: transport,
+        identity: identity,
+      ).timeout(const Duration(seconds: 10));
+    } on FdError catch (error) {
+      if (counted) _pending--;
+      if (error.code == FdErrorCode.PROTO_VERSION) _showVersionBanner();
+      FdLog.warn('server', 'conn_fail', {'code': error.code.name});
+      try {
+        await transport.close(4002);
+      } catch (_) {}
+      return;
+    } catch (e) {
+      if (counted) _pending--;
+      FdLog.warn('server', 'conn_fail', {'msg': '$e'});
+      try {
+        await transport.close();
+      } catch (_) {}
+      return;
+    }
+    FdLog.info('session', 'hello', {'v': kProtocolVersion});
+    final authTimer = Timer(const Duration(seconds: 10), () {
+      if (!identical(_session, session)) session.close(code: 4001);
+    });
+    _authTimers[session] = authTimer;
+    final subscription = session.messages.listen(
+      (message) => _onSessionMessage(
+        session,
+        message,
+        room: room,
+        roomDeviceId: roomDeviceId,
+        route: route,
+      ),
+    );
+    session.closed.then((error) {
+      subscription.cancel();
+      _authTimers.remove(session)?.cancel();
+      if (counted) _pending--;
+      _onSessionClosed(session, error);
+    });
+    // §18.5.1: the hub keeps the link `inSession` until the session ends.
+    if (route == ConnRoute.relay) await session.closed;
+  }
+
+  Future<void> _onSessionMessage(
+    SecureSession session,
+    Message message, {
+    RoomKind? room,
+    String? roomDeviceId,
+    required ConnRoute route,
+  }) async {
     if (message is AuthMsg) {
-      await _handleAuth(session, message);
+      await _handleAuth(
+        session,
+        message,
+        room: room,
+        roomDeviceId: roomDeviceId,
+        route: route,
+      );
       return;
     }
     if (message is SendOffer) {
@@ -286,7 +419,13 @@ class ServerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _handleAuth(SecureSession session, AuthMsg message) async {
+  Future<void> _handleAuth(
+    SecureSession session,
+    AuthMsg message, {
+    RoomKind? room,
+    String? roomDeviceId,
+    required ConnRoute route,
+  }) async {
     final peerPublicKey = session.peerStaticPublicKey;
     if (peerPublicKey == null) {
       await _reject(session, FdErrorCode.AUTH_KEY_MISMATCH, 4001);
@@ -295,11 +434,86 @@ class ServerController extends ChangeNotifier {
     final deviceId = Identity.deviceIdOf(peerPublicKey);
     final isPair = message.mode == 'pair';
 
-    if (isPair) {
+    if (room == RoomKind.trusted) {
+      // §18.5.2: the room itself names the device; resume only.
+      if (isPair || roomDeviceId != deviceId) {
+        await _reject(session, FdErrorCode.AUTH_UNKNOWN_DEVICE, 4001);
+        return;
+      }
+    } else if (room == RoomKind.pair) {
+      if (!isPair) {
+        await _reject(session, FdErrorCode.AUTH_TOKEN_INVALID, 4001);
+        return;
+      }
+      if (_approvalPending) {
+        await _reject(session, FdErrorCode.AUTH_TOKEN_INVALID, 4001);
+        return;
+      }
       final presented = message.token;
       final currentToken = token;
-      final valid =
-          presented != null &&
+      final valid = presented != null &&
+          currentToken != null &&
+          DateTime.now().isBefore(tokenExpiry) &&
+          constantTimeEquals(presented, currentToken);
+      if (!valid) {
+        await _reject(session, FdErrorCode.AUTH_TOKEN_INVALID, 4001);
+        return;
+      }
+      // §18.5.4-1.2: check the active session before showing a window.
+      final active = _session;
+      if (active != null && !active.isClosed && _sessionDeviceId != deviceId) {
+        await _reject(session, FdErrorCode.SESSION_BUSY, 4003);
+        return;
+      }
+      _approvalPending = true;
+      _authTimers.remove(session)?.cancel();
+      _approvalSession = session;
+      FdLog.info('pair', 'pair_pending', {});
+      try {
+        await session.send(
+          PairPending(timeoutSec: pairApprovalTimeout.inSeconds),
+        );
+      } on FdError {
+        _clearApproval();
+        return;
+      }
+      final request = PairRequest(
+        deviceName: message.deviceName,
+        confirmCode: confirmCode(session.transcriptHash),
+        timeout: pairApprovalTimeout,
+      );
+      final decision = await _approval(request).timeout(
+        pairApprovalTimeout,
+        onTimeout: () {
+          _finishApproval(PairDecision.timeout);
+          return PairDecision.timeout;
+        },
+      );
+      _clearApproval();
+      if (session.isClosed || decision == PairDecision.cancelled) return;
+      if (decision != PairDecision.allow) {
+        _newToken();
+        await _reject(
+          session,
+          decision == PairDecision.reject
+              ? FdErrorCode.PAIR_REJECTED
+              : FdErrorCode.PAIR_TIMEOUT,
+          4001,
+        );
+        return;
+      }
+      // §18.5.4-3: the window may have taken 30 s; check §6.7 again.
+      final current = _session;
+      if (current != null && !current.isClosed && _sessionDeviceId != deviceId) {
+        _newToken();
+        await _reject(session, FdErrorCode.SESSION_BUSY, 4003);
+        return;
+      }
+      _newToken();
+    } else if (isPair) {
+      final presented = message.token;
+      final currentToken = token;
+      final valid = presented != null &&
           currentToken != null &&
           DateTime.now().isBefore(tokenExpiry) &&
           constantTimeEquals(presented, currentToken);
@@ -329,6 +543,7 @@ class ServerController extends ChangeNotifier {
       _sessionDeviceId = deviceId;
     }
 
+    sessionRoute = route;
     session.markAuthenticated();
     connectedName = message.deviceName;
     connectedDeviceId = deviceId;
@@ -336,6 +551,7 @@ class ServerController extends ChangeNotifier {
     sender.bind(session);
     // §16.4: 화면 상태는 파일 저장·전송 뒤로 밀지 않고 즉시 알린다.
     FdLog.info('session', 'auth_ok', {'peer': deviceId, 'mode': message.mode});
+    FdLog.info('session', 'route', {'route': route.name});
     notifyListeners();
 
     final now = trustedNow();
@@ -348,6 +564,7 @@ class ServerController extends ChangeNotifier {
         lastSeenAt: now,
       ),
     );
+    await relayHub?.syncTrusted();
 
     try {
       await session.send(
@@ -365,6 +582,59 @@ class ServerController extends ChangeNotifier {
       return;
     }
     sender.emitShareInfo();
+  }
+
+  /// §18.5.4: default is the W2 window driven by [approvePairing]/[rejectPairing].
+  Future<PairDecision> _approval(PairRequest request) {
+    final custom = askApproval;
+    if (custom != null) return custom(request);
+    final completer = Completer<PairDecision>();
+    _approvalCompleter = completer;
+    pendingApproval = request;
+    _approvalDeadline = DateTime.now().add(request.timeout);
+    approvalSeconds = request.timeout.inSeconds;
+    _approvalTick?.cancel();
+    _approvalTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      final left = _approvalDeadline?.difference(DateTime.now()).inSeconds ?? 0;
+      approvalSeconds = left < 0 ? 0 : left;
+      notifyListeners();
+    });
+    notifyListeners();
+    return completer.future;
+  }
+
+  void approvePairing() => _finishApproval(PairDecision.allow);
+
+  void rejectPairing() => _finishApproval(PairDecision.reject);
+
+  void _finishApproval(PairDecision decision) {
+    final completer = _approvalCompleter;
+    _approvalCompleter = null;
+    if (completer != null && !completer.isCompleted) completer.complete(decision);
+    FdLog.info('pair', 'pair_approval', {'result': decision.name});
+    _clearApproval();
+  }
+
+  void _clearApproval() {
+    _approvalCompleter = null;
+    pendingApproval = null;
+    approvalSeconds = 0;
+    _approvalDeadline = null;
+    _approvalTick?.cancel();
+    _approvalTick = null;
+    _approvalPending = false;
+    _approvalSession = null;
+    notifyListeners();
+  }
+
+  void _showVersionBanner() {
+    versionBannerVisible = true;
+    _versionTimer?.cancel();
+    _versionTimer = Timer(const Duration(seconds: 10), () {
+      versionBannerVisible = false;
+      notifyListeners();
+    });
+    notifyListeners();
   }
 
   Future<void> _reject(
@@ -575,9 +845,16 @@ class ServerController extends ChangeNotifier {
   }
 
   void _onSessionClosed(SecureSession session, FdError? error) {
+    // §18.5.4-6: the phone left while the window was open.
+    if (identical(_approvalSession, session)) {
+      _finishApproval(PairDecision.cancelled);
+      _newToken();
+      return;
+    }
     if (!identical(_session, session)) return;
     _session = null;
     _sessionDeviceId = null;
+    sessionRoute = null;
     sender.unbind();
     sender.blocked = false;
     final reverse = _reverseActive;
@@ -655,6 +932,8 @@ class ServerController extends ChangeNotifier {
 
   Future<void> revokeDevice(String deviceId) async {
     await trusted.remove(deviceId);
+    // Stop reconnecting first, but let the active socket carry AUTH_REVOKED.
+    relayHub?.revoke(deviceId, closeSocket: false);
     final session = _session;
     if (session != null && _sessionDeviceId == deviceId) {
       try {
@@ -678,7 +957,10 @@ class ServerController extends ChangeNotifier {
   }
 
   void _onTick() {
-    if (token != null && DateTime.now().isAfter(tokenExpiry)) {
+    // §18.5.4-1.3: a pending approval holds the token until it finishes.
+    if (!_approvalPending &&
+        token != null &&
+        DateTime.now().isAfter(tokenExpiry)) {
       _newToken();
     }
     notifyListeners();
@@ -693,6 +975,7 @@ class ServerController extends ChangeNotifier {
     netNoLan = hosts.isEmpty;
     if (changed) {
       _buildPairUri();
+      relayHub?.onNetworkChanged();
       notifyListeners();
     }
   }
@@ -701,6 +984,7 @@ class ServerController extends ChangeNotifier {
     token = randomBytes(16);
     tokenExpiry = DateTime.now().add(const Duration(minutes: 5));
     _buildPairUri();
+    unawaited(relayHub?.setPairToken(token));
     FdLog.info('server', 'qr_rotate', {'port': port});
   }
 
@@ -727,6 +1011,10 @@ class ServerController extends ChangeNotifier {
     _hostsTimer?.cancel();
     _bannerTimer?.cancel();
     _receiveDirErrorTimer?.cancel();
+    _versionTimer?.cancel();
+    _approvalTick?.cancel();
+    relayHub?.removeListener(notifyListeners);
+    relayHub?.dispose();
     _receiver?.cancel();
     sender.unbind();
     _session?.close();

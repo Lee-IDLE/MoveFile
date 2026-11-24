@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:fd_core/fd_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../common/crash_capture.dart';
+import '../common/relay_config.dart';
 import '../common/settings_store.dart';
 import '../common/trusted_store.dart';
 import 'connector.dart';
@@ -14,6 +16,9 @@ import 'saf_dest_store.dart';
 import 'saf_file_source.dart';
 
 enum ConnState { idle, connecting, connected, transferring, failed }
+
+/// §18.6: which attempt A3 is showing.
+enum ConnectStage { lan, relay, approval }
 
 class _ConnectFailure {
   const _ConnectFailure(this.stage, this.code);
@@ -28,6 +33,15 @@ class ClientController extends ChangeNotifier {
     required this.settings,
     required this.trusted,
     this.connector = connectToHost,
+    this.connectRelayFn,
+    this.isOnMobileData,
+    this.relayBaseUrl = kRelayBaseUrl,
+    this.lanTimeout = const Duration(seconds: 5),
+    this.relayTimeout = const Duration(seconds: 10),
+    this.peerWait = const Duration(seconds: 3),
+    this.authTimeout = const Duration(seconds: 10),
+    this.pairApprovalTimeout = const Duration(seconds: 35),
+    this.overallTimeout = const Duration(seconds: 30),
   }) {
     sender = Sender(
       announceShareInfo: false,
@@ -44,6 +58,24 @@ class ClientController extends ChangeNotifier {
   final AndroidSettingsStore settings;
   final TrustedHostStore trusted;
   final HostConnector connector;
+
+  /// §18.16-7: relay injection points; all have working defaults.
+  final Future<RelayTransport> Function({
+    required Uri baseUrl,
+    required String roomId,
+    required RelayRole role,
+    Duration timeout,
+  })? connectRelayFn;
+  final Future<bool> Function()? isOnMobileData;
+  final String relayBaseUrl;
+  final Duration lanTimeout;
+  final Duration relayTimeout;
+  final Duration peerWait;
+  final Duration authTimeout;
+  final Duration pairApprovalTimeout;
+  final Duration overallTimeout;
+
+  bool get relayOn => relayBaseUrl.isNotEmpty;
 
   late final Sender sender;
 
@@ -69,6 +101,12 @@ class ClientController extends ChangeNotifier {
   bool offerPending = false;
   bool cancelling = false;
 
+  /// §18.6: path of the active session and A3 progress.
+  ConnRoute? route;
+  ConnectStage stage = ConnectStage.lan;
+  String? approvalCode;
+  int approvalSeconds = 0;
+
   /// §17.6: completes with the phone → PC result after [beginSend].
   Future<TransferResult>? sendFuture;
 
@@ -89,6 +127,11 @@ class ClientController extends ChangeNotifier {
   bool _initialized = false;
   bool _crashBannerDismissed = false;
   bool _pickerOpen = false;
+  RelayTransport? _relayTransport;
+  bool _pairPending = false;
+  void Function(Duration)? _armAuthTimer;
+  Timer? _approvalTimer;
+  Timer? _overallTimer;
 
   /// §16.2: 지난 실행의 비정상 종료 배너. 닫거나 E1을 열면 이번 실행 동안 숨긴다.
   bool get crashBannerVisible => hadCrashLastRun && !_crashBannerDismissed;
@@ -198,11 +241,41 @@ class ClientController extends ChangeNotifier {
     state = ConnState.connecting;
     failure = null;
     shareInfo = null;
+    route = null;
+    stage = ConnectStage.lan;
+    approvalCode = null;
+    approvalSeconds = 0;
     notifyListeners();
 
     _expectedDeviceId = expectedDeviceId;
     _serverPublicKey = serverPublicKey;
 
+    if (!relayOn) {
+      await _connectLanOnly(
+        hosts: hosts,
+        port: port,
+        serverPublicKey: serverPublicKey,
+        mode: mode,
+        token: token,
+      );
+      return;
+    }
+    await _connectWithRelay(
+      hosts: hosts,
+      port: port,
+      serverPublicKey: serverPublicKey,
+      mode: mode,
+      token: token,
+    );
+  }
+
+  Future<void> _connectLanOnly({
+    required List<String> hosts,
+    required int port,
+    required Uint8List serverPublicKey,
+    required String mode,
+    Uint8List? token,
+  }) async {
     final deadline = DateTime.now().add(connectBudget);
     FdLog.info('client', 'connect_try', {
       'mode': mode,
@@ -241,6 +314,219 @@ class ClientController extends ChangeNotifier {
     }
   }
 
+  /// §18.6: LAN first, then the relay; one overall 30 s budget.
+  Future<void> _connectWithRelay({
+    required List<String> hosts,
+    required int port,
+    required Uint8List serverPublicKey,
+    required String mode,
+    Uint8List? token,
+  }) async {
+    final String roomId;
+    try {
+      roomId = mode == 'pair'
+          ? await pairRoomId(token!)
+          : await trustedRoomIdOf(identity, serverPublicKey);
+    } on FdError catch (error) {
+      _fail(error.code);
+      return;
+    }
+
+    _overallTimer?.cancel();
+    _overallTimer = Timer(overallTimeout, () {
+      if (state != ConnState.connecting) return;
+      FdLog.warn('client', 'connect_fail', {'stage': 'overall'});
+      unawaited(_closeAttempt());
+      _fail(FdErrorCode.NET_PC_OFFLINE);
+    });
+
+    FdLog.info('client', 'connect_try', {
+      'mode': mode,
+      'hosts': hosts.join(','),
+    });
+
+    if (hosts.isNotEmpty) {
+      stage = ConnectStage.lan;
+      notifyListeners();
+      final lan = await _attempt(
+        hosts: hosts,
+        port: port,
+        serverPublicKey: serverPublicKey,
+        mode: mode,
+        token: token,
+        deadline: DateTime.now().add(lanTimeout),
+        authTimeout: lanTimeout,
+      );
+      if (lan == null) {
+        _finishConnect(ConnRoute.lan);
+        return;
+      }
+      FdLog.warn('client', 'connect_fail', {
+        'mode': mode,
+        'stage': lan.stage,
+        'code': lan.code.name,
+      });
+      await _closeAttempt();
+      if (!_isLanPathFailure(lan)) {
+        _fail(lan.code);
+        return;
+      }
+    }
+
+    stage = ConnectStage.relay;
+    FdLog.info('relay', 'relay_connect', {
+      'role': 'guest',
+      'kind': mode == 'pair' ? 'pair' : 'trusted',
+    });
+    notifyListeners();
+    final watch = Stopwatch()..start();
+    try {
+      final transport = await _openRelay(roomId);
+      if (state != ConnState.connecting) {
+        await transport.close(1000);
+        return;
+      }
+      _relayTransport = transport;
+      FdLog.info('relay', 'relay_ready', {'peer': transport.peerPresent});
+      if (!transport.peerPresent) {
+        final joined = await _waitForPeer(transport);
+        if (!joined) {
+          await transport.close(1000);
+          _relayTransport = null;
+          _fail(FdErrorCode.NET_PC_OFFLINE);
+          return;
+        }
+      }
+      final session = await SecureSession.connect(
+        transport: transport,
+        identity: identity,
+        serverStaticPub: serverPublicKey,
+      ).timeout(authTimeout);
+      if (state != ConnState.connecting) {
+        await session.close();
+        return;
+      }
+      final failure = await _runSession(
+        session,
+        mode: mode,
+        token: token,
+        authBudget: _remainingAuth(authTimeout, watch),
+        relay: true,
+      );
+      if (failure == null) {
+        _finishConnect(ConnRoute.relay);
+        return;
+      }
+      if (state != ConnState.connecting) return;
+      final code = _relayPreAuthError(failure, transport.closeCode);
+      FdLog.warn('client', 'connect_fail', {
+        'mode': mode,
+        'stage': failure.stage,
+        'code': code.name,
+      });
+      await _closeAttempt();
+      _fail(code);
+    } on FdError catch (error) {
+      FdLog.warn('client', 'connect_fail', {
+        'mode': mode,
+        'stage': 'relay',
+        'code': error.code.name,
+      });
+      await _closeAttempt();
+      _fail(error.code);
+    } on TimeoutException {
+      await _closeAttempt();
+      _fail(FdErrorCode.NET_PC_OFFLINE);
+    } catch (_) {
+      await _closeAttempt();
+      _fail(FdErrorCode.NET_PC_OFFLINE);
+    } finally {
+      _overallTimer?.cancel();
+      _overallTimer = null;
+    }
+  }
+
+  Duration _remainingAuth(Duration budget, Stopwatch watch) {
+    final left = budget - watch.elapsed;
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  Future<RelayTransport> _openRelay(String roomId) {
+    final fn = connectRelayFn ?? connectRelay;
+    return fn(
+      baseUrl: Uri.parse(relayBaseUrl),
+      roomId: roomId,
+      role: RelayRole.guest,
+      timeout: relayTimeout,
+    );
+  }
+
+  /// §18.6: wait up to 3 s for the PC to join the room.
+  Future<bool> _waitForPeer(RelayTransport transport) async {
+    final joined = Completer<bool>();
+    final subscription = transport.events.listen((event) {
+      if (event is RelayPeerJoined && !joined.isCompleted) joined.complete(true);
+    });
+    final result = await Future.any<bool>([
+      joined.future,
+      transport.done.then((_) => false),
+    ]).timeout(peerWait, onTimeout: () => false);
+    await subscription.cancel();
+    return result;
+  }
+
+  void _finishConnect(ConnRoute value) {
+    _overallTimer?.cancel();
+    _overallTimer = null;
+    route = value;
+    stage = ConnectStage.lan;
+    approvalCode = null;
+    approvalSeconds = 0;
+    _approvalTimer?.cancel();
+    _approvalTimer = null;
+    if (state != ConnState.failed) {
+      state = ConnState.connected;
+      notifyListeners();
+    }
+  }
+
+  /// §18.6: only these LAN failures fall through to the relay.
+  bool _isLanPathFailure(_ConnectFailure failed) {
+    if (failed.code == FdErrorCode.AUTH_KEY_MISMATCH ||
+        failed.code == FdErrorCode.CONN_LOST) {
+      return true;
+    }
+    switch (failed.code) {
+      case FdErrorCode.NET_NO_WIFI:
+      case FdErrorCode.NET_DIFFERENT_NETWORK:
+      case FdErrorCode.NET_UNREACHABLE:
+      case FdErrorCode.NET_NO_LAN:
+      case FdErrorCode.SERVER_BIND_FAILED:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// §18.4.3: close codes before `auth_ok`.
+  FdErrorCode _relayPreAuthError(_ConnectFailure failure, int? closeCode) {
+    switch (closeCode) {
+      case 4101:
+        return FdErrorCode.CONN_LOST;
+      case 4103:
+      case 1009:
+        return FdErrorCode.PROTO_BAD_FRAME;
+      case 4102:
+      case 4104:
+      case 1000:
+      case 1001:
+      case null:
+        return FdErrorCode.NET_PC_OFFLINE;
+      default:
+        return failure.code;
+    }
+  }
+
   Future<_ConnectFailure?> _attempt({
     required List<String> hosts,
     required int port,
@@ -248,8 +534,10 @@ class ClientController extends ChangeNotifier {
     required String mode,
     Uint8List? token,
     required DateTime deadline,
+    Duration? authTimeout,
   }) async {
     final socketBudget = deadline.difference(DateTime.now());
+    final watch = Stopwatch()..start();
     try {
       final connection = await connector(
         identity: identity,
@@ -257,46 +545,17 @@ class ClientController extends ChangeNotifier {
         port: port,
         serverPublicKey: serverPublicKey,
       ).timeout(socketBudget.isNegative ? Duration.zero : socketBudget);
-
-      final session = connection.session;
-      _session = session;
-      _connectedIp = connection.host;
-      _authCompleter = Completer<void>();
-      _shareCompleter = Completer<ShareInfoMsg?>();
-
-      final subscription = session.messages.listen(
-        (message) => unawaited(_onMessage(message)),
+      // §18.6: the LAN handshake and auth share one 5 s budget.
+      final budget = authTimeout == null
+          ? deadline.difference(DateTime.now())
+          : authTimeout - watch.elapsed;
+      return await _runSession(
+        connection.session,
+        mode: mode,
+        token: token,
+        authBudget: budget.isNegative ? Duration.zero : budget,
+        host: connection.host,
       );
-      unawaited(
-        session.closed.then((error) {
-          subscription.cancel();
-          _onClosed(session, error);
-        }),
-      );
-
-      await session.send(
-        AuthMsg(mode: mode, token: token, deviceName: _deviceName),
-      );
-      final authBudget = deadline.difference(DateTime.now());
-      await _authCompleter!.future.timeout(
-        authBudget.isNegative ? Duration.zero : authBudget,
-      );
-      final info = await _shareCompleter!.future.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => null,
-      );
-      if (session.isClosed) {
-        return _ConnectFailure(
-          'handshake',
-          session.closeError?.code ?? FdErrorCode.CONN_LOST,
-        );
-      }
-      if (info != null) shareInfo = info;
-      if (state != ConnState.failed) {
-        state = ConnState.connected;
-        notifyListeners();
-      }
-      return null;
     } on TimeoutException {
       return const _ConnectFailure('timeout', FdErrorCode.NET_UNREACHABLE);
     } on FdError catch (error) {
@@ -306,14 +565,102 @@ class ClientController extends ChangeNotifier {
     }
   }
 
+  /// §18.5.4-8: a `pair_pending` replaces the auth budget with 35 s.
+  Future<_ConnectFailure?> _runSession(
+    SecureSession session, {
+    required String mode,
+    Uint8List? token,
+    required Duration authBudget,
+    String? host,
+    bool relay = false,
+  }) async {
+    _session = session;
+    _connectedIp = host;
+    _pairPending = false;
+    _authCompleter = Completer<void>();
+    _shareCompleter = Completer<ShareInfoMsg?>();
+
+    final subscription = session.messages.listen(
+      (message) => unawaited(_onMessage(message)),
+    );
+    unawaited(
+      session.closed.then((error) {
+        subscription.cancel();
+        _onClosed(session, error);
+      }),
+    );
+
+    await session.send(
+      AuthMsg(mode: mode, token: token, deviceName: _deviceName),
+    );
+
+    final authDone = _authCompleter!.future;
+    final timedOut = Completer<void>();
+    Timer? timer;
+    void arm(Duration budget) {
+      timer?.cancel();
+      timer = Timer(budget, () {
+        if (!timedOut.isCompleted) timedOut.complete();
+      });
+    }
+
+    _armAuthTimer = arm;
+    arm(authBudget);
+    try {
+      final ok = await Future.any<Object?>([
+        authDone.then((_) => true),
+        timedOut.future.then((_) => false),
+      ]);
+      if (ok != true) {
+        if (_pairPending) {
+          return const _ConnectFailure('approval', FdErrorCode.PAIR_TIMEOUT);
+        }
+        return _ConnectFailure(
+          'timeout',
+          relay ? FdErrorCode.NET_PC_OFFLINE : FdErrorCode.NET_UNREACHABLE,
+        );
+      }
+    } on FdError catch (error) {
+      return _ConnectFailure(_stageOf(error.code), error.code);
+    } finally {
+      timer?.cancel();
+      _armAuthTimer = null;
+    }
+
+    final info = await _shareCompleter!.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    if (session.isClosed) {
+      return _ConnectFailure(
+        'handshake',
+        session.closeError?.code ?? FdErrorCode.CONN_LOST,
+      );
+    }
+    if (info != null) shareInfo = info;
+    if (!relay && state != ConnState.failed) {
+      state = ConnState.connected;
+      notifyListeners();
+    }
+    return null;
+  }
+
   Future<void> _closeAttempt() async {
     final session = _session;
     _session = null;
     _authCompleter = null;
     _shareCompleter = null;
+    _pairPending = false;
     if (session != null && !session.isClosed) {
       try {
         await session.close();
+      } catch (_) {}
+    }
+    final relay = _relayTransport;
+    _relayTransport = null;
+    if (relay != null) {
+      try {
+        await relay.close();
       } catch (_) {}
     }
   }
@@ -338,6 +685,24 @@ class ClientController extends ChangeNotifier {
   }
 
   Future<void> _onMessage(Message message) async {
+    if (message is PairPending) {
+      _pairPending = true;
+      stage = ConnectStage.approval;
+      approvalCode = confirmCode(_session?.transcriptHash ?? Uint8List(0));
+      approvalSeconds = message.timeoutSec;
+      // §18.5.4-8: the approval wait is outside the 30 s connect budget.
+      _overallTimer?.cancel();
+      _overallTimer = null;
+      _approvalTimer?.cancel();
+      _approvalTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (approvalSeconds > 0) approvalSeconds--;
+        notifyListeners();
+      });
+      _armAuthTimer?.call(pairApprovalTimeout);
+      FdLog.info('pair', 'pair_pending', {});
+      notifyListeners();
+      return;
+    }
     if (message is AuthOk) {
       await _handleAuthOk(message);
       return;
@@ -421,6 +786,10 @@ class ClientController extends ChangeNotifier {
   void _onClosed(SecureSession session, FdError? error) {
     if (!identical(_session, session)) return;
     _session = null;
+    route = null;
+    _approvalTimer?.cancel();
+    _approvalTimer = null;
+    _pairPending = false;
     sender.unbind();
     final offer = _offerAccepted;
     if (offer != null && !offer.isCompleted) {
@@ -456,6 +825,15 @@ class ClientController extends ChangeNotifier {
   }
 
   void _fail(FdErrorCode code) {
+    _overallTimer?.cancel();
+    _overallTimer = null;
+    _approvalTimer?.cancel();
+    _approvalTimer = null;
+    _pairPending = false;
+    route = null;
+    stage = ConnectStage.lan;
+    approvalCode = null;
+    approvalSeconds = 0;
     failure = code;
     state = ConnState.failed;
     final completer = _authCompleter;
@@ -474,6 +852,14 @@ class ClientController extends ChangeNotifier {
     final session = _session;
     _session = null;
     _receiver = null;
+    route = null;
+    _overallTimer?.cancel();
+    _overallTimer = null;
+    _approvalTimer?.cancel();
+    _approvalTimer = null;
+    _pairPending = false;
+    approvalCode = null;
+    approvalSeconds = 0;
     sender.unbind();
     _resetOffer();
     offerPending = false;
@@ -840,6 +1226,21 @@ class ClientController extends ChangeNotifier {
     } catch (_) {}
     final end = _sendEnd;
     if (end != null && !end.isCompleted) end.complete(null);
+  }
+
+  /// §18.6.1: only a relay session on mobile data asks before a transfer.
+  Future<bool> usingMobileData() async {
+    if (route != ConnRoute.relay) return false;
+    final probe = isOnMobileData;
+    if (probe != null) return probe();
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return results.contains(ConnectivityResult.mobile) &&
+          !results.contains(ConnectivityResult.wifi) &&
+          !results.contains(ConnectivityResult.ethernet);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> setConflictPolicy(ConflictPolicy policy) async {
