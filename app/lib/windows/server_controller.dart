@@ -586,10 +586,6 @@ class ServerController extends ChangeNotifier {
 
   /// §18.5.4: default is the W2 window driven by [approvePairing]/[rejectPairing].
   Future<PairDecision> _approval(PairRequest request) {
-    final custom = askApproval;
-    if (custom != null) return custom(request);
-    final completer = Completer<PairDecision>();
-    _approvalCompleter = completer;
     pendingApproval = request;
     _approvalDeadline = DateTime.now().add(request.timeout);
     approvalSeconds = request.timeout.inSeconds;
@@ -600,6 +596,11 @@ class ServerController extends ChangeNotifier {
       notifyListeners();
     });
     notifyListeners();
+    // §18.16-7: the injection point replaces the window, not the pending state.
+    final custom = askApproval;
+    if (custom != null) return custom(request);
+    final completer = Completer<PairDecision>();
+    _approvalCompleter = completer;
     return completer.future;
   }
 

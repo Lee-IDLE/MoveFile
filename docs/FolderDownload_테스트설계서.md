@@ -312,11 +312,11 @@
 - **TC-221 (L2)** reject → `error PAIR_REJECTED` + close 4001, 신뢰 목록 불변, 토큰 교체. Android 결과 `PAIR_REJECTED`.
 - **TC-222 (L2)** 무응답 30초(주입한 짧은 시간) → `error PAIR_TIMEOUT` + 4001, 토큰 교체. Android는 `pair_pending` 뒤 인증 대기를 35초(주입값)로 늘리고, 그 시간이 지나면 `PAIR_TIMEOUT`.
 - **TC-223 (L2)** 승인 대기 중 guest 끊김 → 승인 요청 취소(창 닫힘), 토큰 교체, W1 배너 없음.
-- **TC-224 (L2)** 승인 대기 중 같은 토큰으로 두 번째 pair → `AUTH_TOKEN_INVALID`. 대기 중에도 Windows 인증 10초 타이머로 닫히지 않음.
+- **TC-224 (L2)** (a) 승인 대기 중 같은 토큰의 두 번째 pair가 **LAN**으로 오면 → `AUTH_TOKEN_INVALID`, 첫 요청의 승인 창은 유지. (b) 두 번째 guest가 **같은 pair 방(중계)**으로 오면 중계가 첫 guest를 4101, host를 4102로 닫으므로 → 첫 요청의 승인은 취소되고 토큰이 교체되며, 두 번째 guest는 페어링되지 않는다(설계서 §18.16-12). (c) 대기 중에도 Windows 인증 10초 타이머로 닫히지 않음.
 - **TC-225 (L2)** 다른 기기와 세션 중에 원격 pair → 창 없이 `SESSION_BUSY` + 4003, 토큰 유지. 승인 대기 중 다른 기기가 활성화된 뒤 allow → 등록 없이 `SESSION_BUSY`, 토큰 교체.
 - **TC-226 (L1)** 확인 코드: 양쪽 `SecureSession.transcriptHash`가 같고 `confirmCode`(4자리 0 채움)가 같다. 계산식이 §18.5.4-2와 같다(알려진 벡터 1개 이상).
 - **TC-227 (L3)** W2 창: 기기 이름, 확인 코드 4자리, 남은 초가 1초마다 줄어듦, 0이면 거부. 첫 포커스 [거부]. 바깥 클릭·Esc로 닫히지 않음. 대기 중 W1 QR 불투명도 0.3 + "연결 요청을 확인하는 중입니다". A3에 "PC 화면에서 [허용]을 눌러 주세요"와 같은 확인 코드.
-- **TC-228 (L3)** pair 링크 수명: 토큰 교체 때 `inSession` 링크는 유지되고 세션이 끝나면 재접속하지 않음. 새 토큰 링크는 즉시 생성. LAN 페어링으로 토큰이 바뀔 때도 같음. trusted 방에 `auth{pair}` → `AUTH_TOKEN_INVALID`, pair 방에 `auth{resume}` → `AUTH_TOKEN_INVALID`, trusted 방에 다른 기기의 resume → `AUTH_UNKNOWN_DEVICE`.
+- **TC-228 (L3)** pair 링크 수명: 토큰 교체 때 `inSession` 링크는 유지되고 세션이 끝나면 재접속하지 않음. 새 토큰 링크는 즉시 생성. LAN 페어링으로 토큰이 바뀔 때도 같음. trusted 방에 `auth{pair}` → `AUTH_UNKNOWN_DEVICE`(설계서 §18.5.2, 2026-11-24 정정), pair 방에 `auth{resume}` → `AUTH_TOKEN_INVALID`, trusted 방에 다른 기기의 resume → `AUTH_UNKNOWN_DEVICE`.
 
 #### ㉗ 중계 끊김
 

@@ -135,7 +135,9 @@ class RelayTransport implements Transport {
 
   @override
   Future<void> close([int code = 1000, String? reason]) async {
-    await _socket.close(code, reason);
+    // 1005/1006/1015 are reserved: the wire gets an empty close frame instead.
+    final reserved = code == 1005 || code == 1006 || code == 1015;
+    await _socket.close(reserved ? null : code, reserved ? null : reason);
     await _subscription.cancel();
     _complete();
   }
@@ -223,6 +225,10 @@ Future<RelayTransport> connectRelay({
     throw const FdError(FdErrorCode.NET_NO_INTERNET);
   } on TlsException {
     FdLog.warn('relay', 'relay_fail', {'stage': 'tls'});
+    throw const FdError(FdErrorCode.NET_NO_INTERNET);
+  } on HttpException {
+    // A reset connection surfaces as HttpException, not SocketException.
+    FdLog.warn('relay', 'relay_fail', {'stage': 'socket'});
     throw const FdError(FdErrorCode.NET_NO_INTERNET);
   } on SocketException catch (error) {
     final message = '${error.message} ${error.osError?.message ?? ''}'.toLowerCase();

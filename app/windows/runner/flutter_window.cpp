@@ -1,5 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -26,6 +30,27 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  // §18.5.4-2: the pairing window comes to the front and flashes the taskbar.
+  HWND handle = GetHandle();
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "fd/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [handle](const flutter::MethodCall<flutter::EncodableValue>& call,
+               std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                   result) {
+        if (call.method_name() != "alert") {
+          result->NotImplemented();
+          return;
+        }
+        FLASHWINFO info = {sizeof(FLASHWINFO), handle,
+                           FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+        FlashWindowEx(&info);
+        SetForegroundWindow(handle);
+        result->Success();
+      });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();

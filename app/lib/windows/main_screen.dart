@@ -4,6 +4,7 @@ import 'package:fd_core/fd_core.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -22,6 +23,13 @@ import 'relay_hub.dart';
 import 'server_controller.dart';
 
 const String kAppVersion = '0.1.0';
+
+/// §18.5.4-2: bring W2 forward and flash the taskbar (Win32 in the runner).
+Future<void> _alertWindow() async {
+  try {
+    await const MethodChannel('fd/window').invokeMethod<void>('alert');
+  } catch (_) {}
+}
 
 class WindowsMainScreen extends StatefulWidget {
   const WindowsMainScreen({super.key, required this.controller});
@@ -62,6 +70,7 @@ class _WindowsMainScreenState extends State<WindowsMainScreen>
         _approvalOpen = false;
         return;
       }
+      unawaited(_alertWindow());
       await showDialog<void>(
         context: context,
         barrierDismissible: false,

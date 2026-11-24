@@ -357,6 +357,8 @@ class ClientController extends ChangeNotifier {
         deadline: DateTime.now().add(lanTimeout),
         authTimeout: lanTimeout,
       );
+      // The overall timer may have already ended the attempt (§18.6).
+      if (state != ConnState.connecting) return;
       if (lan == null) {
         _finishConnect(ConnRoute.lan);
         return;
@@ -510,6 +512,8 @@ class ClientController extends ChangeNotifier {
 
   /// §18.4.3: close codes before `auth_ok`.
   FdErrorCode _relayPreAuthError(_ConnectFailure failure, int? closeCode) {
+    // §18.5.4-8: the approval wait has its own timeout and code.
+    if (failure.code == FdErrorCode.PAIR_TIMEOUT) return failure.code;
     switch (closeCode) {
       case 4101:
         return FdErrorCode.CONN_LOST;
