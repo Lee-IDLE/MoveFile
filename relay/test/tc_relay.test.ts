@@ -17,6 +17,44 @@ function upgradeHeaders(key = 'dGhlIHNhbXBsZSBub25jZQ=='): HeadersInit {
   };
 }
 
+type SocketBuf = {
+  messages: Array<string | ArrayBuffer | Blob>;
+  closes: CloseEvent[];
+  msgWaiters: Array<(data: string | ArrayBuffer | Blob) => void>;
+  msgRejecters: Array<(error: Error) => void>;
+  closeWaiters: Array<(event: CloseEvent) => void>;
+};
+
+const buffers = new WeakMap<WebSocket, SocketBuf>();
+
+function arm(ws: WebSocket): void {
+  const buf: SocketBuf = {
+    messages: [],
+    closes: [],
+    msgWaiters: [],
+    msgRejecters: [],
+    closeWaiters: [],
+  };
+  buffers.set(ws, buf);
+  ws.addEventListener('message', (event: MessageEvent) => {
+    const waiter = buf.msgWaiters.shift();
+    if (waiter) {
+      buf.msgRejecters.shift();
+      waiter(event.data as string | ArrayBuffer | Blob);
+      return;
+    }
+    buf.messages.push(event.data as string | ArrayBuffer | Blob);
+  });
+  ws.addEventListener('close', (event: CloseEvent) => {
+    const closeWaiter = buf.closeWaiters.shift();
+    if (closeWaiter) closeWaiter(event);
+    else buf.closes.push(event);
+    const rejecter = buf.msgRejecters.shift();
+    buf.msgWaiters.shift();
+    if (rejecter) rejecter(new Error(`closed ${event.code} before message`));
+  });
+}
+
 async function openSocket(role: 'host' | 'guest', room = ROOM): Promise<WebSocket> {
   const response = await SELF.fetch(
     `https://relay.example/v1/room/${room}?role=${role}`,
@@ -26,32 +64,40 @@ async function openSocket(role: 'host' | 'guest', room = ROOM): Promise<WebSocke
   const ws = response.webSocket;
   if (!ws) throw new Error('missing webSocket');
   ws.accept();
+  arm(ws);
   return ws;
 }
 
-function nextMessage(ws: WebSocket): Promise<string | ArrayBuffer> {
+function nextMessage(ws: WebSocket): Promise<string | ArrayBuffer | Blob> {
+  const buf = buffers.get(ws);
+  if (!buf) throw new Error('socket was not armed');
+  const queued = buf.messages.shift();
+  if (queued !== undefined) return Promise.resolve(queued);
+  if (buf.closes.length > 0) {
+    return Promise.reject(new Error(`closed ${buf.closes[0].code} before message`));
+  }
   return new Promise((resolve, reject) => {
-    const onMessage = (event: MessageEvent) => {
-      cleanup();
-      resolve(event.data);
-    };
-    const onClose = (event: CloseEvent) => {
-      cleanup();
-      reject(new Error(`closed ${event.code} before message`));
-    };
-    const cleanup = () => {
-      ws.removeEventListener('message', onMessage);
-      ws.removeEventListener('close', onClose);
-    };
-    ws.addEventListener('message', onMessage);
-    ws.addEventListener('close', onClose);
+    buf.msgWaiters.push(resolve);
+    buf.msgRejecters.push(reject);
   });
 }
 
 function nextClose(ws: WebSocket): Promise<CloseEvent> {
-  return new Promise((resolve) => {
-    ws.addEventListener('close', (event) => resolve(event), { once: true });
-  });
+  const buf = buffers.get(ws);
+  if (!buf) throw new Error('socket was not armed');
+  const queued = buf.closes.shift();
+  if (queued) return Promise.resolve(queued);
+  return new Promise((resolve) => buf.closeWaiters.push(resolve));
+}
+
+async function bytesOf(data: string | ArrayBuffer | Blob): Promise<Uint8Array> {
+  if (typeof data === 'string') throw new Error('expected binary');
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    const view = data as ArrayBufferView;
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  return new Uint8Array(await (data as Blob).arrayBuffer());
 }
 
 describe('relay worker', () => {
@@ -142,7 +188,7 @@ describe('relay worker', () => {
     const bytes = new Uint8Array([0, 1, 2, 255, 9]);
     const guestBin = nextMessage(guest);
     host.send(bytes);
-    const got = new Uint8Array(await guestBin as ArrayBuffer);
+    const got = await bytesOf(await guestBin);
     expect(Array.from(got)).toEqual(Array.from(bytes));
     host.close(1000);
     guest.close(1000);
@@ -160,7 +206,7 @@ describe('relay worker', () => {
     ok[ok.length - 1] = 9;
     const forwarded = nextMessage(guest);
     host.send(ok);
-    const got = new Uint8Array(await forwarded as ArrayBuffer);
+    const got = await bytesOf(await forwarded);
     expect(got.byteLength).toBe(1_048_576);
     expect(got[0]).toBe(7);
     expect(got[got.length - 1]).toBe(9);
@@ -206,7 +252,7 @@ describe('relay worker', () => {
     expect(await forwarded).toBe('still-alive');
     const back = nextMessage(replacement);
     newbie.send(new Uint8Array([4, 5]));
-    expect(Array.from(new Uint8Array((await back) as ArrayBuffer))).toEqual([4, 5]);
+    expect(Array.from(await bytesOf(await back))).toEqual([4, 5]);
     expect(replacement.readyState).toBe(WebSocket.OPEN);
     expect(newbie.readyState).toBe(WebSocket.OPEN);
     replacement.close(1000);

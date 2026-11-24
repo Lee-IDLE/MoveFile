@@ -297,6 +297,15 @@ class FakeRelay {
     } catch (_) {}
   }
 
+  /// Close one live role from the relay side so that client observes [code].
+  /// Marks the socket handled so the close is not propagated to the other role.
+  void closeRole(String roomId, String role, int code, [String reason = 'injected']) {
+    final sock = _rooms[roomId]?.of(role);
+    if (sock == null || sock.retired || sock.closeHandled) return;
+    sock.closeHandled = true;
+    unawaited(_safeClose(sock.ws, code, reason));
+  }
+
   /// Abort the TCP socket so the peer sees a code-less close (1006 → 4104).
   void abort(String roomId, String role) {
     final room = _rooms[roomId];

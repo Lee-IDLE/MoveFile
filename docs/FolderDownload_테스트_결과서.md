@@ -912,3 +912,69 @@ TC-240은 두 번 같은 코드(`RELAY_UNAVAILABLE`, 로그 stage는 나중 실�
 - ㉚ 신뢰 해제 후 중계 차단: 실기기.
 - ⑥·⑪·⑲ 같은 망 회귀, ①~⑤ 간단 회귀.
 - 결과서에 적을 항목: ㉔ 전송 1회의 DO 요청 수, 중계 속도(참고 2 MB/s), 설계서 §18.16-6 미확인 사항(DO 한도 예외 문구, Error 1027 상태 코드, 수신 20:1 과금).
+
+## 17. 2차 재테스트 1 (보완 2차-1 이후, 2026-11-24)
+
+제품 코드는 고치지 않았다. `devin_*`는 수정하지 않았다. 커밋 없음. 폰 없음. `wrangler login`/`deploy` 없음.
+
+### 17.1 단계 결과
+
+| 단계 | 결과 | 집계 |
+|---|---|---|
+| `npx tsc --noEmit` | PASS | 종료 코드 0 |
+| `npx vitest run --max-workers=1 --no-isolate` | FAIL | 16 PASS / 5 FAIL / 1 SKIP (22). 실패는 모두 HTTP 429 |
+| `dart test` (fd_core) | PASS | 106 PASS |
+| `flutter test` | FAIL | 138 PASS / 1 SKIP / 7 FAIL. 추가 1건은 `devin_relay_windows_test` 임시 폴더 삭제 잠금(errno 32) |
+| `env -u USERPROFILE flutter test` | FAIL | 139 PASS / 1 SKIP / 6 FAIL. 위 잠금은 재발하지 않음 |
+
+`relay/test`를 `-t TC-26`으로 따로 돌리면 TC-263·264·266·267은 통과한다. TC-269만 같은 프로세스의 접속 수가 30을 넘겨 429가 된다. 단독(`-t TC-269`)은 통과한다.
+
+### 17.2 남은 FAIL
+
+| TC | 관찰 | 기대 | 의심 |
+|---|---|---|---|
+| TC-211 | A6 [다시 시도] 뒤에 `모바일 데이터 사용` 창이 없다 | `route == relay`이고 모바일 데이터면 A6도 같은 확인 창(§18.6.1) | `app/lib/android/screens/result_screen.dart` `_retry` — 창 없이 Transfer/Connecting으로 교체 |
+| TC-224 (a) | 승인 대기 중 LAN pair 세션이 5초 안에 닫히지 않음. (b)(c)는 통과 | LAN 두 번째 pair → `AUTH_TOKEN_INVALID`, 첫 승인 창 유지(§18.16-12, §18.5.4-7) | `app/lib/windows/server_controller.dart` `_handleAuth` — `_approvalPending` 거절이 `room == pair`에만 있음. LAN은 `room == null`이라 잠금을 안 본다 |
+| TC-245, TC-283 | LAN 인증까지 끝나면 `state == connected`, 중계 호출 0, `failure == null`, `route == null` | `route == lan`, 중계 0회(§18.6) | `app/lib/android/client_controller.dart` `_connectWithRelay` / `_finishConnect` — LAN 성공 뒤 `route`가 비어 있음 |
+| TC-247 | 저장소에서 기기가 사라진 뒤 `pump`해도 카드 `Galaxy S24`가 남음 | 해제 즉시 카드에서 사라짐(§18.5.5) | `app/lib/windows/main_screen.dart` 신뢰 카드 — 해제 후 목록 갱신 |
+| TC-252 | `v=1` QR `connectPair` 결과 `RELAY_UNAVAILABLE` | `PROTO_VERSION`(`QR_INVALID` 아님, §18.7) | `app/lib/android/client_controller.dart` `connectPair` — 버전 판정보다 중계 실패가 앞섬 |
+| TC-269, `devin_room.test.ts` 4건 | 업그레이드 429 | 101 뒤 규칙 검사 | 테스트가 60초 안에 방 접속 30회를 넘김(`CONNECT_LIMIT`). 제품 전달 버그로 보지 않음. `devin_*`는 수정하지 않음 |
+
+### 17.3 보완 2차-1 §4 판정
+
+| 주장 | 판정 | 이유 |
+|---|---|---|
+| TC-224 두 번째 중계 guest는 `AUTH_TOKEN_INVALID`가 될 수 없다 | 일부 수용 | §18.16-12와 고친 테스트 설계가 맞다. 중계 절반은 승인 취소·토큰 교체·미페어링으로 고쳤고 통과. LAN 절반은 사양상 가능하므로 유지. 제품이 LAN에서 잠금을 안 본다 |
+| TC-228 trusted+`auth{pair}`는 `AUTH_UNKNOWN_DEVICE` | 수용 | §18.5.2. 기대값을 고친 뒤 통과 |
+| TC-232 `peerPresent == true`는 구조적으로 불가능 | 수용 | §18.3.3에서 ready 시점 host는 4102로 닫혀 `ready.peer`는 false. 설계의 "3초 안에 세션 성립"으로 바꿈. 통과 |
+| TC-242 자기 `close`는 상대 코드가 아니다 | 수용 | `FakeRelay.closeRole`로 중계가 코드를 보내게 함. 기대 코드는 유지. 통과 |
+| TC-283 가짜 LAN이 인증을 안 끝내서 중계로 감 | 수용(설정만) | 서버가 `auth_ok`/`share_info`를 보내게 고침. 그 뒤에도 `route`가 null. 단언은 유지 |
+| TC-290 쿼리까지 지우는 것은 사양이 아님 | 수용 | §18.16-4 정규식은 43자만 `/v1/room/***`로 바꾼다. `?role=guest`는 남는다. 43자 부재 단언은 유지. 통과 |
+| TC-263·264 바이너리는 Blob | 수용 | `arrayBuffer()`로 읽고, 소켓마다 메시지를 버퍼. 단독·필터 실행은 통과 |
+| TC-205 연결 후 화면에서 중계 문구를 찾을 수 없다 | 수용 | `_finishConnect`가 stage를 `lan`으로 되돌림(§18.6). 연결 중 단계 순서로 문구를 본다. 통과 |
+| testWidgets 14개의 I/O가 fake-async 밖에 있음 | 수용 | `tester.runAsync`로 감쌈. 스위트가 끝남 |
+| TC-282 accept/connect 교착 | 수용 | 두 future를 동시에 시작. 통과 |
+
+### 17.4 고친 테스트 (설계보다 느슨하지 않음)
+
+- TC-205: 연결이 끝난 뒤의 `중계 서버로 연결하는 중` 단언 → 연결 중 A3가 `PC에 연결하는 중` 다음 `중계 서버로 연결하는 중`을 그리는지, `route == relay`·A4 `중계로 연결됨`·`auth_ok.hosts`. 설계의 순서·결과와 같음.
+- TC-224: 중계 두 번째 guest의 `AUTH_TOKEN_INVALID` → (a) LAN은 `AUTH_TOKEN_INVALID`+창 유지, (b) 4101/4102·승인 취소·토큰 교체·미페어링, (c) 11초 뒤에도 세션이 살아 있음. 고친 설계 §10.3과 같음.
+- TC-227: `4817`·`0초`의 `findsOneWidget` → `findsWidgets`. 문구가 있는지는 그대로다.
+- TC-228: trusted+`pair` 기대 `AUTH_TOKEN_INVALID` → `AUTH_UNKNOWN_DEVICE`. §18.5.2·고친 설계.
+- TC-232: `peerPresent == true` → `peerPresent == false`이고 3초 안에 `peer_joined`와 새 세션, 재접속 지연 0초. "받은 파일 건너뜀"은 전송 하네스가 없어 이번에 단언을 추가하지 않음(기존에도 없었음).
+- TC-242: 클라이언트 `transport.close(code)` → 중계 `closeRole`. 기대 코드 표는 그대로. 핸드셰이크 시간 초과 → `NET_PC_OFFLINE`을 더함.
+- TC-245·TC-283: LAN 서버가 인증을 마치도록 함. `route == lan`·중계 0회는 유지.
+- TC-255: `quota`가 한 마이크로태스크만 보이던 것을, 주입 delay로 그 상태를 붙잡아 카드 문구를 봄. 기대 문구는 그대로.
+- TC-256: 즉시 끝나는 delay가 타이머를 굶겨 스위트가 멈추던 것을 1ms yield로 바꿈. 시각 단언은 그대로.
+- TC-282: accept와 connect를 동시에 시작. 13초 감시·`CONN_LOST` 문구는 그대로.
+- TC-290: `maskRoomPaths` 기대에서 `?role=guest`를 남김. 43자 방 ID 부재·`room: "***"`는 그대로.
+- TC-292: 던진 `SocketException`은 서브넷 판정에 안 들어가므로, TC-60과 같이 `connectToHost`+거절 소켓+WiFi 목. `NET_DIFFERENT_NETWORK`·중계 0회는 그대로.
+- `app/test/tc_relay_test.dart`의 `testWidgets`: 실제 I/O를 `tester.runAsync`로 감싸고 tearDown I/O도 같은 존에서 닫음. 단언은 그대로.
+- `relay/test/tc_relay.test.ts`: 소켓을 연 직후 메시지·close를 버퍼. 바이너리는 Blob이면 `arrayBuffer()`. 바이트·close code 기대는 그대로.
+- `fake_relay.dart`: `closeRole`만 추가. 기존 방 동작은 그대로.
+
+### 17.5 건너뜀
+
+- TC-272: vitest `it.skip`. workerd에 `child_process`가 없음. `tsc --noEmit` PASS로 판정.
+- TC-152: 기존 skip. sealed `Message`라 알 수 없는 offer kind를 넣을 공개 API가 없음.
+- §10.4 실기기·실창(㉓~㉚, 같은 망 ⑥·⑪·⑲, ①~⑤ 회귀): 폰 없음, `wrangler deploy` 안 함.

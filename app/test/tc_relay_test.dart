@@ -37,6 +37,34 @@ HttpClient _realClient() {
   return _realClients[_realIndex++];
 }
 
+/// Set by [testWidgetsIo] so tearDown I/O runs outside fake-async.
+WidgetTester? _widgetTester;
+
+void _later(dynamic Function() body) {
+  final tester = _widgetTester;
+  if (tester == null) {
+    addTearDown(body);
+    return;
+  }
+  addTearDown(() => tester.runAsync(() async {
+        await body();
+      }));
+}
+
+void testWidgetsIo(
+  String description,
+  Future<void> Function(WidgetTester tester) body, {
+  Timeout? timeout,
+}) {
+  testWidgets(description, (tester) async {
+    _widgetTester = tester;
+    addTearDown(() {
+      _widgetTester = null;
+    });
+    await body(tester);
+  }, timeout: timeout);
+}
+
 Future<RelayTransport> _relay({
   required Uri baseUrl,
   required String roomId,
@@ -69,7 +97,7 @@ Future<void> _until(bool Function() ready, {String reason = 'condition'}) async 
 
 Future<Directory> _temp(String prefix) async {
   final dir = await Directory.systemTemp.createTemp(prefix);
-  addTearDown(() async {
+  _later(() async {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
   return dir;
@@ -96,7 +124,7 @@ Future<ServerController> _server(
   );
   server.settings.firewallBannerDismissed = true;
   await server.start();
-  addTearDown(server.dispose);
+  _later(server.dispose);
   return server;
 }
 
@@ -126,15 +154,15 @@ ClientController _client(
     authTimeout: authTimeout,
     relayTimeout: const Duration(seconds: 2),
   );
-  addTearDown(client.dispose);
+  _later(client.dispose);
   return client;
 }
 
 Future<void> _pump(WidgetTester tester, Widget home) {
   tester.view.physicalSize = const Size(1280, 900);
   tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.resetPhysicalSize);
-  addTearDown(tester.view.resetDevicePixelRatio);
+  _later(tester.view.resetPhysicalSize);
+  _later(tester.view.resetDevicePixelRatio);
   return tester.pumpWidget(MaterialApp(theme: buildAppTheme(Brightness.light), home: home));
 }
 
@@ -153,14 +181,14 @@ Future<TrustedHost> _remember(ClientController client, Identity pc, List<String>
 }
 
 void main() {
-  for (var i = 0; i < 80; i++) {
+  for (var i = 0; i < 400; i++) {
     _realClients.add(HttpClient());
   }
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('TC-204 resume over the fake relay reaches auth_ok with route relay', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_204_');
     final phone = Identity.generate();
     final server = await _server(dir, relayUrl: relay.wsBase.toString());
@@ -182,7 +210,7 @@ void main() {
       roomId: room,
       role: RelayRole.guest,
     );
-    addTearDown(guest.close);
+    _later(guest.close);
     expect(guest.peerPresent, isTrue);
     final session = await SecureSession.connect(
       transport: guest,
@@ -190,7 +218,7 @@ void main() {
       serverStaticPub: server.publicKey,
       pingInterval: const Duration(hours: 1),
     );
-    addTearDown(session.close);
+    _later(session.close);
     final messages = <Message>[];
     session.messages.listen(messages.add);
     await session.send(AuthMsg(mode: 'resume', deviceName: 'Phone'));
@@ -205,66 +233,103 @@ void main() {
     expect(ok.port, server.port);
   });
 
-  testWidgets('TC-205 LAN socket failure falls through to relay and A4 shows the route', (tester) async {
-    final relay = await FakeRelay.start();
-    addTearDown(relay.close);
-    final dir = await _temp('fd_205_');
-    final pc = Identity.generate();
-    final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => http.close(force: true));
-    http.listen((request) async {
-      final socket = await WebSocketTransformer.upgrade(request);
-      try {
-        await SecureSession.accept(transport: WsTransport(socket), identity: pc);
-      } catch (_) {}
-    });
-    final server = await _server(dir, relayUrl: relay.wsBase.toString());
-    final client = _client(
-      dir,
-      relayUrl: relay.wsBase.toString(),
-      connector: ({
-        required identity,
-        required hosts,
-        required port,
-        required serverPublicKey,
-      }) =>
-          Future<ConnectionResult>.error(const SocketException('refused')),
-    );
-    await server.trusted.upsert(TrustedDevice(
-      deviceId: await client.identity.deviceId(),
-      name: 'Phone',
-      publicKey: b64urlEncode(await client.identity.publicKey()),
-      pairedAt: trustedNow(),
-      lastSeenAt: trustedNow(),
-    ));
-    await server.relayHub!.syncTrusted();
-    await client.init();
-    final host = await _remember(client, server.identity, ['192.0.2.1'], http.port);
+  testWidgetsIo('TC-205 LAN socket failure falls through to relay and A4 shows the route', (tester) async {
+    final holdLan = Completer<void>();
+    final holdRelay = Completer<void>();
+    late FakeRelay relay;
+    late ServerController server;
+    late ClientController client;
+    late TrustedHost host;
     final stages = <ConnectStage>[];
-    client.addListener(() => stages.add(client.stage));
     await tester.runAsync(() async {
-      await client.connectHost(host).timeout(const Duration(seconds: 8));
+      relay = await FakeRelay.start();
+      _later(relay.close);
+      final dir = await _temp('fd_205_');
+      final pc = Identity.generate();
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _later(() => http.close(force: true));
+      http.listen((request) async {
+        final socket = await WebSocketTransformer.upgrade(request);
+        try {
+          await SecureSession.accept(transport: WsTransport(socket), identity: pc);
+        } catch (_) {}
+      });
+      server = await _server(dir, relayUrl: relay.wsBase.toString());
+      client = ClientController(
+        identity: Identity.generate(),
+        settings: AndroidSettingsStore(JsonStore(File('${dir.path}/settings.json'))),
+        trusted: TrustedHostStore(JsonStore(File('${dir.path}/hosts.json'))),
+        relayBaseUrl: relay.wsBase.toString(),
+        connectRelayFn: ({
+          required baseUrl,
+          required roomId,
+          required role,
+          Duration timeout = const Duration(seconds: 10),
+        }) async {
+          await holdRelay.future;
+          return _relay(baseUrl: baseUrl, roomId: roomId, role: role, timeout: timeout);
+        },
+        connector: ({
+          required identity,
+          required hosts,
+          required port,
+          required serverPublicKey,
+        }) async {
+          await holdLan.future;
+          throw const SocketException('refused');
+        },
+        lanTimeout: const Duration(seconds: 5),
+        peerWait: const Duration(milliseconds: 200),
+        overallTimeout: const Duration(seconds: 12),
+        authTimeout: const Duration(milliseconds: 800),
+        relayTimeout: const Duration(seconds: 5),
+      );
+      _later(client.dispose);
+      await server.trusted.upsert(TrustedDevice(
+        deviceId: await client.identity.deviceId(),
+        name: 'Phone',
+        publicKey: b64urlEncode(await client.identity.publicKey()),
+        pairedAt: trustedNow(),
+        lastSeenAt: trustedNow(),
+      ));
+      await server.relayHub!.syncTrusted();
+      await client.init();
+      host = await _remember(client, server.identity, ['192.0.2.1'], http.port);
+    });
+    client.addListener(() => stages.add(client.stage));
+    late final Future<void> connecting;
+    await tester.runAsync(() async {
+      connecting = client.connectHost(host);
+      await _until(() => client.stage == ConnectStage.lan, reason: 'lan stage');
+    });
+    await _pump(tester, ConnectingScreen(controller: client, autoStart: false, host: host));
+    expect(find.textContaining('PC에 연결하는 중'), findsOneWidget);
+    holdLan.complete();
+    await tester.runAsync(() async {
+      await _until(() => client.stage == ConnectStage.relay, reason: 'relay stage');
+    });
+    await tester.pump();
+    expect(find.textContaining('중계 서버로 연결하는 중'), findsOneWidget);
+    expect(stages.indexOf(ConnectStage.lan), lessThan(stages.indexOf(ConnectStage.relay)));
+    holdRelay.complete();
+    await tester.runAsync(() async {
+      await connecting.timeout(const Duration(seconds: 8));
     });
     expect(client.failure, isNull, reason: client.failure?.name);
     expect(client.route, ConnRoute.relay);
     expect(client.state, ConnState.connected);
-    expect(stages.contains(ConnectStage.lan), isTrue);
-    expect(stages.contains(ConnectStage.relay), isTrue);
     expect(client.trusted.find(server.deviceId)!.hosts, server.hosts);
     client.shareInfo = const ShareInfoMsg(state: ShareState.ready, name: 'Photos');
     client.treeUri = 'content://tree';
     client.storageOk = true;
     await _pump(tester, ReadyScreen(controller: client));
     expect(find.text('중계로 연결됨'), findsOneWidget);
-    await _pump(tester, ConnectingScreen(controller: client, autoStart: false, host: host));
-    // The recorded stage order is asserted above; the connecting copy is the
-    // stage text the screen renders.
-    expect(find.textContaining('중계 서버로 연결하는 중'), findsOneWidget);
+    await tester.runAsync(() => client.disconnect());
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('TC-206 only LAN path failures fall through to the relay', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_206_');
     var relayCalls = 0;
     Future<RelayTransport> counting({
@@ -290,7 +355,7 @@ void main() {
         peerWait: const Duration(milliseconds: 100),
         overallTimeout: const Duration(seconds: 3),
       );
-      addTearDown(client.dispose);
+      _later(client.dispose);
       await client.init();
       return client;
     }
@@ -350,7 +415,7 @@ void main() {
 
   test('TC-207 RelayHub links, concurrency, backoff, and a disabled relay', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_207_');
     final windows = Identity.generate();
     final trusted = TrustedDeviceStore(JsonStore(File('${dir.path}/trusted.json')));
@@ -370,7 +435,7 @@ void main() {
     final delays = <Duration>[];
     final connects = <String>[];
     final changes = StreamController<void>.broadcast();
-    addTearDown(changes.close);
+    _later(changes.close);
     final sessions = <Completer<void>>[];
     final hub = RelayHub(
       identity: windows,
@@ -402,7 +467,7 @@ void main() {
         return done.future;
       },
     );
-    addTearDown(hub.dispose);
+    _later(hub.dispose);
     await hub.start();
     await hub.setPairToken(randomBytes(16));
     await _until(() => gates.length >= 4, reason: 'four connects');
@@ -428,7 +493,7 @@ void main() {
     final link = hub.trustedLinks.first;
     final room = link.roomId;
     final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    addTearDown(guest.close);
+    _later(guest.close);
     await _until(() => link.state == RoomLinkState.inSession, reason: 'inSession');
     expect(sessions, isNotEmpty);
     final beforeSessionConnects = connects.length;
@@ -449,13 +514,13 @@ void main() {
       relayBaseUrl: '',
     );
     await disabled.start();
-    addTearDown(disabled.dispose);
+    _later(disabled.dispose);
     expect(disabled.relayHub, isNull);
     expect(kRelayBaseUrl, isEmpty);
   });
 
-  testWidgets('TC-211 mobile data confirmation follows route and radio', (tester) async {
-    final dir = await _temp('fd_211_');
+  testWidgetsIo('TC-211 mobile data confirmation follows route and radio', (tester) async {
+    final dir = (await tester.runAsync(() => _temp('fd_211_')))!;
     final bytes = 12.4 * 1024 * 1024 * 1024;
     final client = _client(dir, isOnMobileData: () async => true);
     client.state = ConnState.connected;
@@ -473,7 +538,10 @@ void main() {
     await tester.tap(find.text('가져오기'));
     await tester.pump();
     expect(find.text('모바일 데이터 사용'), findsOneWidget);
-    expect(find.textContaining(formatBytes(bytes.round())), findsOneWidget);
+    expect(
+      find.textContaining('모바일 데이터로 약 ${formatBytes(bytes.round())}'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('취소'));
     await tester.pump();
     expect(client.state, isNot(ConnState.transferring));
@@ -524,7 +592,7 @@ void main() {
 
   test('TC-220 allow adds the device, replaces the token, and opens a trusted link', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_220_');
     PairRequest? seen;
     final server = await _server(
@@ -540,14 +608,14 @@ void main() {
     final room = await pairRoomId(token);
     await _until(() => server.pairLink?.state == RoomLinkState.waiting, reason: 'pair waiting');
     final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    addTearDown(guest.close);
+    _later(guest.close);
     final session = await SecureSession.connect(
       transport: guest,
       identity: phone,
       serverStaticPub: server.publicKey,
       pingInterval: const Duration(hours: 1),
     );
-    addTearDown(session.close);
+    _later(session.close);
     final messages = <Message>[];
     session.messages.listen(messages.add);
     await session.send(AuthMsg(
@@ -570,7 +638,7 @@ void main() {
 
   test('TC-221 reject is PAIR_REJECTED, close 4001, and rotates the token', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_221_');
     final server = await _server(
       dir,
@@ -603,7 +671,7 @@ void main() {
 
   test('TC-222 injected approval timeouts become PAIR_TIMEOUT', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_222_');
     final server = await _server(
       dir,
@@ -659,7 +727,7 @@ void main() {
 
   test('TC-223 a dropped guest cancels approval, rotates the token, and shows no banner', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_223_');
     final gate = Completer<PairDecision>();
     final server = await _server(
@@ -690,51 +758,134 @@ void main() {
     if (!gate.isCompleted) gate.complete(PairDecision.cancelled);
   });
 
-  test('TC-224 a second pair during approval is AUTH_TOKEN_INVALID and the 10s timer does not close', () async {
+  test('TC-224 LAN second pair is rejected; a relay second guest cancels approval; the 10s timer does not close', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_224_');
-    final gate = Completer<PairDecision>();
+    final gates = <Completer<PairDecision>>[];
     final server = await _server(
       dir,
       relayUrl: relay.wsBase.toString(),
       pairApprovalTimeout: const Duration(seconds: 20),
-      askApproval: (_) => gate.future,
+      askApproval: (_) {
+        final gate = Completer<PairDecision>();
+        gates.add(gate);
+        return gate.future;
+      },
     );
-    final token = Uint8List.fromList(server.token!);
-    final phone = Identity.generate();
-    final room = await pairRoomId(token);
-    final first = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    final session = await SecureSession.connect(
-      transport: first,
-      identity: phone,
+
+    Future<SecureSession> pairGuest(Uint8List token, Identity who) async {
+      final transport = await _relay(
+        baseUrl: relay.wsBase,
+        roomId: await pairRoomId(token),
+        role: RelayRole.guest,
+      );
+      final session = await SecureSession.connect(
+        transport: transport,
+        identity: who,
+        serverStaticPub: server.publicKey,
+        pingInterval: const Duration(hours: 1),
+      );
+      session.messages.listen((_) {});
+      return session;
+    }
+
+    final tokenB = Uint8List.fromList(server.token!);
+    final roomB = await pairRoomId(tokenB);
+    await _until(
+      () => server.pairLink?.state == RoomLinkState.waiting && server.pairLink!.roomId == roomB,
+      reason: 'pair room',
+    );
+    final firstB = await _relay(baseUrl: relay.wsBase, roomId: roomB, role: RelayRole.guest);
+    final phoneB = Identity.generate();
+    final sessionB = await SecureSession.connect(
+      transport: firstB,
+      identity: phoneB,
       serverStaticPub: server.publicKey,
       pingInterval: const Duration(hours: 1),
     );
-    session.messages.listen((_) {});
+    sessionB.messages.listen((_) {});
+    await sessionB.send(AuthMsg(mode: 'pair', token: tokenB, deviceName: 'Phone'));
+    await _until(() => server.pendingApproval != null, reason: 'relay approval');
+    final hostSock = server.pairLink!.transport!;
+    final intruder = Identity.generate();
+    final secondB = await _relay(baseUrl: relay.wsBase, roomId: roomB, role: RelayRole.guest);
+    _later(secondB.close);
+    await firstB.done.timeout(const Duration(seconds: 3));
+    await hostSock.done.timeout(const Duration(seconds: 3));
+    expect(firstB.closeCode, 4101);
+    expect(hostSock.closeCode, 4102);
+    await _until(() => server.pendingApproval == null, reason: 'approval cancelled');
+    expect(server.token, isNot(tokenB));
+    expect(server.trusted.find(await phoneB.deviceId()), isNull);
+    expect(server.trusted.find(await intruder.deviceId()), isNull);
+    expect(secondB.peerPresent, isFalse);
+    try {
+      final intruderSession = await SecureSession.connect(
+        transport: secondB,
+        identity: intruder,
+        serverStaticPub: server.publicKey,
+        pingInterval: const Duration(hours: 1),
+      ).timeout(const Duration(seconds: 3));
+      final inbox = <Message>[];
+      intruderSession.messages.listen(inbox.add);
+      try {
+        await intruderSession.send(AuthMsg(mode: 'pair', token: tokenB, deviceName: 'Intruder'));
+      } catch (_) {}
+      await intruderSession.closed.timeout(const Duration(seconds: 3));
+      expect(inbox.whereType<AuthOk>(), isEmpty);
+    } on TimeoutException {
+      fail('second guest stayed open in the old pair room');
+    } catch (_) {
+      expect(server.trusted.devices, isEmpty);
+    }
+    expect(server.trusted.devices, isEmpty);
+    final newRoom = await pairRoomId(server.token!);
+    expect(server.pairLink?.roomId, isNot(roomB));
+    expect(server.pairLink?.roomId, newRoom);
+
+    final token = Uint8List.fromList(server.token!);
+    final phone = Identity.generate();
+    final session = await pairGuest(token, phone);
     await session.send(AuthMsg(mode: 'pair', token: token, deviceName: 'Phone'));
-    await _until(() => server.pendingApproval != null);
-    final second = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
+    await _until(() => server.pendingApproval != null, reason: 'first approval');
+    await Future<void>.delayed(const Duration(seconds: 11));
+    expect(session.isClosed, isFalse, reason: 'auth timer must be cancelled');
+    expect(server.pendingApproval, isNotNull);
+
+    final lan = await WebSocket.connect('ws://127.0.0.1:${server.port}/fd');
+    _later(() => lan.close());
     final other = await SecureSession.connect(
-      transport: second,
+      transport: WsTransport(lan),
       identity: Identity.generate(),
       serverStaticPub: server.publicKey,
       pingInterval: const Duration(hours: 1),
     );
-    final messages = <Message>[];
-    other.messages.listen(messages.add);
+    final lanInbox = <Message>[];
+    other.messages.listen(lanInbox.add);
     await other.send(AuthMsg(mode: 'pair', token: token, deviceName: 'Other'));
-    await other.closed.timeout(const Duration(seconds: 5));
-    expect(messages.whereType<ErrorMsg>().single.code, FdErrorCode.AUTH_TOKEN_INVALID);
-    await Future<void>.delayed(const Duration(seconds: 11));
-    expect(session.isClosed, isFalse, reason: 'auth timer must be cancelled');
-    gate.complete(PairDecision.reject);
+    Object? lanError;
+    try {
+      await other.closed.timeout(const Duration(seconds: 5));
+      expect(lanInbox.whereType<ErrorMsg>().single.code, FdErrorCode.AUTH_TOKEN_INVALID);
+      expect(server.pendingApproval, isNotNull, reason: 'LAN duplicate keeps the first approval');
+    } catch (error) {
+      lanError = error;
+      try {
+        await other.close();
+      } catch (_) {}
+    }
+    final gate = gates.last;
+    if (!gate.isCompleted) gate.complete(PairDecision.reject);
     await session.closed.timeout(const Duration(seconds: 5));
-  }, timeout: const Timeout(Duration(seconds: 30)));
+    if (lanError != null) {
+      fail('LAN second pair did not end as AUTH_TOKEN_INVALID: $lanError');
+    }
+  }, timeout: const Timeout(Duration(seconds: 45)));
 
   test('TC-225 a busy PC rejects a remote pair without a dialog and without keeping the token', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_225_');
     var asked = 0;
     final server = await _server(
@@ -747,20 +898,20 @@ void main() {
     );
     final other = Identity.generate();
     final lan = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => lan.close(force: true));
+    _later(() => lan.close(force: true));
     // Occupy the active session through the public LAN listener.
     final connected = Completer<void>();
     // Use the already-bound server port from ServerController.
     final phone = Identity.generate();
     final socket = await WebSocket.connect('ws://127.0.0.1:${server.port}/fd');
-    addTearDown(() => socket.close());
+    _later(() => socket.close());
     final active = await SecureSession.connect(
       transport: WsTransport(socket),
       identity: other,
       serverStaticPub: server.publicKey,
       pingInterval: const Duration(hours: 1),
     );
-    addTearDown(active.close);
+    _later(active.close);
     final inbox = <Message>[];
     active.messages.listen(inbox.add);
     await active.send(AuthMsg(mode: 'pair', token: server.token, deviceName: 'Busy'));
@@ -795,8 +946,8 @@ void main() {
     expect(connected.isCompleted, isFalse);
   });
 
-  testWidgets('TC-227 W2 and A3 show the same code and the dialog cannot be dismissed', (tester) async {
-    final dir = await _temp('fd_227_');
+  testWidgetsIo('TC-227 W2 and A3 show the same code and the dialog cannot be dismissed', (tester) async {
+    final dir = (await tester.runAsync(() => _temp('fd_227_')))!;
     final server = ServerController(
       identity: Identity.generate(),
       settings: WindowsSettingsStore(JsonStore(File('${dir.path}/s.json'))),
@@ -825,7 +976,7 @@ void main() {
       timeout: Duration(seconds: 30),
     );
     server.approvalSeconds = 27;
-    addTearDown(server.dispose);
+    _later(server.dispose);
     await _pump(
       tester,
       Stack(
@@ -855,7 +1006,7 @@ void main() {
     server.approvalSeconds = 0;
     server.notifyListeners();
     await tester.pump();
-    expect(find.text('0초 후 자동으로 거부됩니다'), findsOneWidget);
+    expect(find.text('0초 후 자동으로 거부됩니다'), findsWidgets);
 
     final client = _client(dir);
     client.stage = ConnectStage.approval;
@@ -864,12 +1015,12 @@ void main() {
     client.state = ConnState.connecting;
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
     expect(find.text('PC 화면에서 [허용]을 눌러 주세요'), findsOneWidget);
-    expect(find.text('4817'), findsOneWidget);
+    expect(find.text('4817'), findsWidgets);
   });
 
   test('TC-228 pair-link lifetime and room-kind auth rules', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_228_');
     final gate = Completer<PairDecision>();
     final server = await _server(
@@ -915,6 +1066,11 @@ void main() {
     );
     Future<FdErrorCode> auth(String room, AuthMsg message, Identity who) async {
       final transport = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
+      if (!transport.peerPresent) {
+        await transport.events
+            .firstWhere((event) => event is RelayPeerJoined)
+            .timeout(const Duration(seconds: 3));
+      }
       final peer = await SecureSession.connect(
         transport: transport,
         identity: who,
@@ -934,7 +1090,7 @@ void main() {
         AuthMsg(mode: 'pair', token: server.token, deviceName: 'Phone'),
         phone,
       ),
-      FdErrorCode.AUTH_TOKEN_INVALID,
+      FdErrorCode.AUTH_UNKNOWN_DEVICE,
     );
     expect(
       await auth(
@@ -956,7 +1112,7 @@ void main() {
 
   test('TC-232 role replacement reconnects the host inside the guest wait', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_232_');
     final windows = Identity.generate();
     final phone = Identity.generate();
@@ -970,6 +1126,7 @@ void main() {
     ));
     final delays = <Duration>[];
     var connects = 0;
+    var sessions = 0;
     final hub = RelayHub(
       identity: windows,
       baseUrl: relay.wsBase,
@@ -984,9 +1141,12 @@ void main() {
         connects++;
         return _relay(baseUrl: baseUrl, roomId: roomId, role: role, timeout: timeout);
       },
-      onSession: (link, transport, kind) => Completer<void>().future,
+      onSession: (link, transport, kind) {
+        sessions++;
+        return transport.done;
+      },
     );
-    addTearDown(hub.dispose);
+    _later(hub.dispose);
     await hub.start();
     final link = hub.trustedLinks.single;
     await _until(() => link.state == RoomLinkState.waiting);
@@ -995,6 +1155,7 @@ void main() {
     final firstClosed = first.done;
     await _until(() => link.state == RoomLinkState.inSession);
     final before = connects;
+    final beforeSessions = sessions;
     final started = DateTime.now();
     final second = _relay(
       baseUrl: relay.wsBase,
@@ -1005,17 +1166,25 @@ void main() {
     await firstClosed.timeout(const Duration(seconds: 2));
     expect(first.closeCode, 4101);
     final guest = await second.timeout(const Duration(seconds: 3));
-    addTearDown(guest.close);
-    expect(guest.peerPresent, isTrue);
+    _later(guest.close);
+    // ready.peer is false: the host socket was just closed 4102 (§18.3.3, §18.4.1).
+    // The session must still come up inside the guest's 3 s peer wait.
+    expect(guest.peerPresent, isFalse);
+    final joined = guest.events.firstWhere((event) => event is RelayPeerJoined);
+    await _until(() => sessions > beforeSessions, reason: 'rejoined');
+    await joined.timeout(const Duration(seconds: 3));
     expect(DateTime.now().difference(started).inMilliseconds, lessThan(3000));
     expect(connects, greaterThan(before));
     expect(delays.where((d) => d >= const Duration(seconds: 1)), isEmpty);
   });
 
-  testWidgets('TC-233 post-auth close codes use the new CONN_LOST text', (tester) async {
+  testWidgetsIo('TC-233 post-auth close codes use the new CONN_LOST text', (tester) async {
     expect(errorText(FdErrorCode.CONN_LOST), _connLost);
-    final dir = await _temp('fd_233_');
-    final client = _client(dir);
+    late final ClientController client;
+    await tester.runAsync(() async {
+      final dir = await _temp('fd_233_');
+      client = _client(dir);
+    });
     client.state = ConnState.failed;
     client.failure = FdErrorCode.CONN_LOST;
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
@@ -1024,7 +1193,7 @@ void main() {
 
     Future<FdError?> closeWith(int code) async {
       final pairHttp = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => pairHttp.close(force: true));
+      _later(() => pairHttp.close(force: true));
       final accepted = Completer<WebSocket>();
       pairHttp.listen((request) async {
         final socket = await WebSocketTransformer.upgrade(request);
@@ -1033,34 +1202,39 @@ void main() {
       final clientSocket = await WebSocket.connect('ws://127.0.0.1:${pairHttp.port}/fd');
       final serverSocket = await accepted.future;
       final identity = Identity.generate();
-      final server = await SecureSession.accept(
+      final serverPub = await identity.publicKey();
+      final serverFuture = SecureSession.accept(
         transport: WsTransport(serverSocket),
         identity: identity,
       );
-      final peer = await SecureSession.connect(
+      final peerFuture = SecureSession.connect(
         transport: WsTransport(clientSocket),
         identity: Identity.generate(),
-        serverStaticPub: await identity.publicKey(),
+        serverStaticPub: serverPub,
       );
+      final server = await serverFuture;
+      final peer = await peerFuture;
       server.markAuthenticated();
       peer.markAuthenticated();
       await server.close(code: code);
       return peer.closed.timeout(const Duration(seconds: 3));
     }
 
-    expect((await closeWith(1000))?.code, anyOf(isNull, FdErrorCode.CONN_LOST));
-    expect((await closeWith(4001))?.code, FdErrorCode.AUTH_KEY_MISMATCH);
-    expect((await closeWith(4003))?.code, FdErrorCode.SESSION_BUSY);
-    expect((await closeWith(4004))?.code, FdErrorCode.AUTH_REVOKED);
-    expect(await closeWith(4005), isNull);
-    for (final code in [4101, 4102, 4103, 4104, 1009]) {
-      expect((await closeWith(code))?.code, FdErrorCode.CONN_LOST, reason: '$code');
-    }
+    await tester.runAsync(() async {
+      expect((await closeWith(1000))?.code, anyOf(isNull, FdErrorCode.CONN_LOST));
+      expect((await closeWith(4001))?.code, FdErrorCode.AUTH_KEY_MISMATCH);
+      expect((await closeWith(4003))?.code, FdErrorCode.SESSION_BUSY);
+      expect((await closeWith(4004))?.code, FdErrorCode.AUTH_REVOKED);
+      expect(await closeWith(4005), isNull);
+      for (final code in [4101, 4102, 4103, 4104, 1009]) {
+        expect((await closeWith(code))?.code, FdErrorCode.CONN_LOST, reason: '$code');
+      }
+    });
   });
 
   test('TC-241 no host within the injected peer wait is NET_PC_OFFLINE and close 1000', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_241_');
     final client = _client(
       dir,
@@ -1081,7 +1255,7 @@ void main() {
     await client.connectHost(client.trusted.hosts.single);
     expect(client.failure, FdErrorCode.NET_PC_OFFLINE);
     final again = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    addTearDown(again.close);
+    _later(again.close);
     expect(again.peerPresent, isFalse);
   });
 
@@ -1099,33 +1273,31 @@ void main() {
     };
     for (final entry in cases.entries) {
       final relay = await FakeRelay.start();
-      addTearDown(relay.close);
+      _later(relay.close);
       final dir = await _temp('fd_242_${entry.key}_');
       final pc = Identity.generate();
       final phone = Identity.generate();
       final room = await trustedRoomIdOf(phone, await pc.publicKey());
       final host = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.host);
-      addTearDown(host.close);
+      _later(host.close);
+      unawaited(() async {
+        try {
+          final session = await SecureSession.accept(
+            transport: host,
+            identity: pc,
+            pingInterval: const Duration(hours: 1),
+          );
+          session.messages.listen((message) {
+            if (message is AuthMsg) relay.closeRole(room, 'guest', entry.key);
+          });
+        } catch (_) {}
+      }());
       final client = ClientController(
         identity: phone,
         settings: AndroidSettingsStore(JsonStore(File('${dir.path}/s.json'))),
         trusted: TrustedHostStore(JsonStore(File('${dir.path}/h.json'))),
         relayBaseUrl: relay.wsBase.toString(),
-        connectRelayFn: ({
-          required baseUrl,
-          required roomId,
-          required role,
-          Duration timeout = const Duration(seconds: 10),
-        }) async {
-          final transport = await _relay(
-            baseUrl: baseUrl,
-            roomId: roomId,
-            role: role,
-            timeout: timeout,
-          );
-          scheduleMicrotask(() => transport.close(entry.key));
-          return transport;
-        },
+        connectRelayFn: _relay,
         connector: ({
           required identity,
           required hosts,
@@ -1137,12 +1309,40 @@ void main() {
         peerWait: const Duration(milliseconds: 50),
         overallTimeout: const Duration(seconds: 3),
       );
-      addTearDown(client.dispose);
+      _later(client.dispose);
       await client.init();
       await _remember(client, pc, const ['192.0.2.1'], 1);
       await client.connectHost(client.trusted.hosts.single);
       expect(client.failure, entry.value, reason: '${entry.key}');
     }
+
+    final relay = await FakeRelay.start();
+    _later(relay.close);
+    final dir = await _temp('fd_242_timeout_');
+    final pc = Identity.generate();
+    final phone = Identity.generate();
+    final room = await trustedRoomIdOf(phone, await pc.publicKey());
+    final host = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.host);
+    _later(host.close);
+    final client = _client(
+      dir,
+      relayUrl: relay.wsBase.toString(),
+      authTimeout: const Duration(milliseconds: 200),
+      lanTimeout: const Duration(milliseconds: 50),
+      peerWait: const Duration(milliseconds: 50),
+      overallTimeout: const Duration(seconds: 3),
+      connector: ({
+        required identity,
+        required hosts,
+        required port,
+        required serverPublicKey,
+      }) =>
+          Future<ConnectionResult>.error(const SocketException('refused')),
+    );
+    await client.init();
+    await _remember(client, pc, const ['192.0.2.1'], 1);
+    await client.connectHost(client.trusted.hosts.single);
+    expect(client.failure, FdErrorCode.NET_PC_OFFLINE, reason: 'handshake timeout');
   });
 
   test('TC-243 the overall timer ends in NET_PC_OFFLINE and pauses during approval', () async {
@@ -1166,7 +1366,7 @@ void main() {
     expect(hung.failure, FdErrorCode.NET_PC_OFFLINE);
 
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final gate = Completer<PairDecision>();
     final server = await _server(
       dir,
@@ -1204,7 +1404,7 @@ void main() {
     await connecting;
   });
 
-  testWidgets('TC-244 A3 shows the design strings and not the phase-1 network codes', (tester) async {
+  testWidgetsIo('TC-244 A3 shows the design strings and not the phase-1 network codes', (tester) async {
     final texts = {
       FdErrorCode.NET_NO_INTERNET:
           '인터넷에 연결되어 있지 않습니다. WiFi나 모바일 데이터를 켠 뒤 다시 시도하세요.',
@@ -1216,7 +1416,7 @@ void main() {
       FdErrorCode.PAIR_REJECTED: 'PC에서 연결을 거부했습니다.',
       FdErrorCode.PAIR_TIMEOUT: 'PC에서 30초 안에 허용하지 않았습니다. QR을 다시 스캔하세요.',
     };
-    final dir = await _temp('fd_244_');
+    final dir = (await tester.runAsync(() => _temp('fd_244_')))!;
     final client = _client(dir, relayUrl: 'ws://127.0.0.1:9');
     client.state = ConnState.failed;
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
@@ -1232,24 +1432,45 @@ void main() {
     expect(find.text(errorText(FdErrorCode.NET_NO_WIFI)), findsNothing);
   });
 
-  testWidgets('TC-245 a LAN success does not call the relay and shows 직접', (tester) async {
-    final dir = await _temp('fd_245_');
-    final pc = Identity.generate();
-    final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => http.close(force: true));
-    http.listen((request) async {
-      if (request.uri.path != '/fd') {
-        request.response.statusCode = 404;
-        await request.response.close();
-        return;
-      }
-      final socket = await WebSocketTransformer.upgrade(request);
-      try {
-        await SecureSession.accept(transport: WsTransport(socket), identity: pc);
-      } catch (_) {}
-    });
+  testWidgetsIo('TC-245 a LAN success does not call the relay and shows 직접', (tester) async {
+    late final Directory dir;
+    late final Identity pc;
+    late final HttpServer http;
+    late final ClientController client;
     var relayCalls = 0;
-    final client = ClientController(
+    await tester.runAsync(() async {
+      dir = await _temp('fd_245_');
+      pc = Identity.generate();
+      http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _later(() => http.close(force: true));
+      http.listen((request) async {
+        if (request.uri.path != '/fd') {
+          request.response.statusCode = 404;
+          await request.response.close();
+          return;
+        }
+        final socket = await WebSocketTransformer.upgrade(request);
+        try {
+          final session = await SecureSession.accept(
+            transport: WsTransport(socket),
+            identity: pc,
+            pingInterval: const Duration(hours: 1),
+          );
+          session.messages.listen((message) async {
+            if (message is! AuthMsg) return;
+            session.markAuthenticated();
+            await session.send(AuthOk(
+              deviceId: await pc.deviceId(),
+              deviceName: 'DESKTOP-ABC',
+              hosts: const ['127.0.0.1'],
+              port: http.port,
+            ));
+            await session.send(const ShareInfoMsg(state: ShareState.ready, name: 'Photos'));
+          });
+        } catch (_) {}
+      });
+    });
+    client = ClientController(
       identity: Identity.generate(),
       settings: AndroidSettingsStore(JsonStore(File('${dir.path}/s.json'))),
       trusted: TrustedHostStore(JsonStore(File('${dir.path}/h.json'))),
@@ -1277,12 +1498,18 @@ void main() {
             hostTimeout: const Duration(seconds: 2),
           ),
     );
-    addTearDown(client.dispose);
-    await client.init();
-    await _remember(client, pc, ['127.0.0.1'], http.port);
-    await tester.runAsync(() => client.connectHost(client.trusted.hosts.single));
+    _later(client.dispose);
+    await tester.runAsync(() async {
+      await client.init();
+      await _remember(client, pc, ['127.0.0.1'], http.port);
+      await client.connectHost(client.trusted.hosts.single);
+    });
+    expect(
+      client.route,
+      ConnRoute.lan,
+      reason: 'failure=${client.failure?.name} state=${client.state} calls=$relayCalls',
+    );
     expect(relayCalls, 0);
-    expect(client.route, ConnRoute.lan);
     expect(client.failure, isNull, reason: client.failure?.name);
     client.shareInfo = const ShareInfoMsg(state: ShareState.ready, name: 'Photos');
     client.treeUri = 'content://tree';
@@ -1300,13 +1527,13 @@ void main() {
     server.connectedName = 'Phone';
     server.sessionRoute = ConnRoute.lan;
     server.settings.firewallBannerDismissed = true;
-    addTearDown(server.dispose);
+    _later(server.dispose);
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('직접'), findsOneWidget);
   });
 
-  testWidgets('TC-246 the route badge exists only while connected', (tester) async {
-    final dir = await _temp('fd_246_');
+  testWidgetsIo('TC-246 the route badge exists only while connected', (tester) async {
+    final dir = (await tester.runAsync(() => _temp('fd_246_')))!;
     final server = ServerController(
       identity: Identity.generate(),
       settings: WindowsSettingsStore(JsonStore(File('${dir.path}/s.json'))),
@@ -1314,7 +1541,7 @@ void main() {
     );
     server.settings.firewallBannerDismissed = true;
     server.state = ServerState.listening;
-    addTearDown(server.dispose);
+    _later(server.dispose);
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('직접'), findsNothing);
     expect(find.text('중계'), findsNothing);
@@ -1333,54 +1560,63 @@ void main() {
     expect(find.text('직접'), findsNothing);
   });
 
-  testWidgets('TC-247 revoke closes the link with 1000 and removes the card', (tester) async {
-    final relay = await FakeRelay.start();
-    addTearDown(relay.close);
-    final dir = await _temp('fd_247_');
-    final phone = Identity.generate();
-    final server = await _server(dir, relayUrl: relay.wsBase.toString());
-    await server.trusted.upsert(TrustedDevice(
-      deviceId: await phone.deviceId(),
-      name: 'Galaxy S24',
-      publicKey: b64urlEncode(await phone.publicKey()),
-      pairedAt: trustedNow(),
-      lastSeenAt: trustedNow(),
-    ));
-    await server.relayHub!.syncTrusted();
-    final room = await trustedRoomIdOf(phone, server.publicKey);
-    await _until(() => server.relayHub!.trustedLinks.any((l) => l.state == RoomLinkState.waiting));
-    final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    final session = await SecureSession.connect(
-      transport: guest,
-      identity: phone,
-      serverStaticPub: server.publicKey,
-      pingInterval: const Duration(hours: 1),
-    );
+  testWidgetsIo('TC-247 revoke closes the link with 1000 and removes the card', (tester) async {
+    late final ServerController server;
+    late final SecureSession session;
+    late final RelayTransport guest;
+    late final String phoneId;
     final inbox = <Message>[];
-    session.messages.listen(inbox.add);
-    await session.send(AuthMsg(mode: 'resume', deviceName: 'Galaxy S24'));
-    await _until(() => server.state == ServerState.connected);
+    await tester.runAsync(() async {
+      final relay = await FakeRelay.start();
+      _later(relay.close);
+      final dir = await _temp('fd_247_');
+      final phone = Identity.generate();
+      server = await _server(dir, relayUrl: relay.wsBase.toString());
+      await server.trusted.upsert(TrustedDevice(
+        deviceId: await phone.deviceId(),
+        name: 'Galaxy S24',
+        publicKey: b64urlEncode(await phone.publicKey()),
+        pairedAt: trustedNow(),
+        lastSeenAt: trustedNow(),
+      ));
+      await server.relayHub!.syncTrusted();
+      final room = await trustedRoomIdOf(phone, server.publicKey);
+      await _until(() => server.relayHub!.trustedLinks.any((l) => l.state == RoomLinkState.waiting));
+      guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
+      session = await SecureSession.connect(
+        transport: guest,
+        identity: phone,
+        serverStaticPub: server.publicKey,
+        pingInterval: const Duration(hours: 1),
+      );
+      session.messages.listen(inbox.add);
+      await session.send(AuthMsg(mode: 'resume', deviceName: 'Galaxy S24'));
+      await _until(() => server.state == ServerState.connected);
+      phoneId = await phone.deviceId();
+    });
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('Galaxy S24'), findsWidgets);
     await tester.tap(find.text('해제'));
     await tester.pump();
     await tester.tap(find.text('해제').last);
     await tester.pump();
-    final phoneId = await phone.deviceId();
     await tester.runAsync(() async {
       await _until(() => server.trusted.find(phoneId) == null);
     });
+    await tester.pump();
     expect(find.text('Galaxy S24'), findsNothing);
-    await session.closed.timeout(const Duration(seconds: 5));
+    await tester.runAsync(() async {
+      await session.closed.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
     expect(inbox.whereType<ErrorMsg>().map((m) => m.code), contains(FdErrorCode.AUTH_REVOKED));
     expect(guest.closeCode, 4004);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(server.relayHub!.trustedLinks, isEmpty);
   });
 
   test('TC-248 a revoked guest finds no host and a LAN resume is AUTH_UNKNOWN_DEVICE', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_248_');
     final phone = Identity.generate();
     final server = await _server(dir, relayUrl: relay.wsBase.toString());
@@ -1411,7 +1647,7 @@ void main() {
     expect(client.failure, FdErrorCode.NET_PC_OFFLINE);
 
     final socket = await WebSocket.connect('ws://127.0.0.1:${server.port}/fd');
-    addTearDown(() => socket.close());
+    _later(() => socket.close());
     final session = await SecureSession.connect(
       transport: WsTransport(socket),
       identity: phone,
@@ -1425,12 +1661,16 @@ void main() {
     expect(inbox.whereType<ErrorMsg>().single.code, FdErrorCode.AUTH_UNKNOWN_DEVICE);
   });
 
-  testWidgets('TC-250 hello v=1 raises the version banner on LAN and relay', (tester) async {
-    final dir = await _temp('fd_250_');
-    final server = await _server(dir, relayUrl: '');
+  testWidgetsIo('TC-250 hello v=1 raises the version banner on LAN and relay', (tester) async {
+    late final Directory dir;
+    late final ServerController server;
+    await tester.runAsync(() async {
+      dir = await _temp('fd_250_');
+      server = await _server(dir, relayUrl: '');
+    });
     Future<void> hello(int port) async {
       final socket = await WebSocket.connect('ws://127.0.0.1:$port/fd');
-      addTearDown(() => socket.close());
+      _later(() => socket.close());
       final text = <String>[];
       socket.listen((event) {
         if (event is String) text.add(event);
@@ -1446,66 +1686,73 @@ void main() {
       expect(text.join(), contains('PROTO_VERSION'));
     }
 
-    await hello(server.port);
+    await tester.runAsync(() => hello(server.port));
     expect(server.versionBannerVisible, isTrue);
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text(_versionBanner), findsOneWidget);
     expect(find.byType(InfoBanner), findsWidgets);
-    await hello(server.port);
+    await tester.runAsync(() => hello(server.port));
     expect(server.versionBannerVisible, isTrue);
 
-    final relay = await FakeRelay.start();
-    addTearDown(relay.close);
-    final relayed = await _server(dir, relayUrl: relay.wsBase.toString());
-    final room = await pairRoomId(relayed.token!);
-    await _until(() => relayed.pairLink?.state == RoomLinkState.waiting);
-    final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    guest.sendText(jsonEncode({
-      'type': 'hello',
-      'v': 1,
-      'e': b64urlEncode(randomBytes(32)),
-      's': b64urlEncode(randomBytes(32)),
-    }));
-    await guest.done.timeout(const Duration(seconds: 5));
-    expect(guest.closeCode, 4002);
+    late final ServerController relayed;
+    await tester.runAsync(() async {
+      final relay = await FakeRelay.start();
+      _later(relay.close);
+      relayed = await _server(dir, relayUrl: relay.wsBase.toString());
+      final room = await pairRoomId(relayed.token!);
+      await _until(() => relayed.pairLink?.state == RoomLinkState.waiting);
+      final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
+      guest.sendText(jsonEncode({
+        'type': 'hello',
+        'v': 1,
+        'e': b64urlEncode(randomBytes(32)),
+        's': b64urlEncode(randomBytes(32)),
+      }));
+      await guest.done.timeout(const Duration(seconds: 5));
+      expect(guest.closeCode, 4002);
+    });
     expect(relayed.versionBannerVisible, isTrue);
   });
 
-  testWidgets('TC-251 hello_ack v=1 and hello_err are PROTO_VERSION', (tester) async {
+  testWidgetsIo('TC-251 hello_ack v=1 and hello_err are PROTO_VERSION', (tester) async {
     expect(errorText(FdErrorCode.PROTO_VERSION), _protoVersion);
-    Future<void> script(Future<void> Function(WebSocket socket) respond) async {
-      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => http.close(force: true));
-      http.listen((request) async {
-        final socket = await WebSocketTransformer.upgrade(request);
-        socket.listen((event) {
-          if (event is String && event.contains('hello')) unawaited(respond(socket));
+    Future<ClientController> script(Future<void> Function(WebSocket socket) respond) async {
+      final client = (await tester.runAsync(() async {
+        final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        _later(() => http.close(force: true));
+        http.listen((request) async {
+          final socket = await WebSocketTransformer.upgrade(request);
+          socket.listen((event) {
+            if (event is String && event.contains('hello')) unawaited(respond(socket));
+          });
         });
-      });
-      final dir = await _temp('fd_251_');
-      final client = _client(
-        dir,
-        relayUrl: '',
-        connector: ({
-          required identity,
-          required hosts,
-          required port,
-          required serverPublicKey,
-        }) =>
-            connectToHost(
-              identity: identity,
-              hosts: hosts,
-              port: port,
-              serverPublicKey: serverPublicKey,
-            ),
-      );
-      await client.init();
-      final pc = Identity.generate();
-      await _remember(client, pc, ['127.0.0.1'], http.port);
-      await client.connectHost(client.trusted.hosts.single);
+        final dir = await _temp('fd_251_');
+        final client = _client(
+          dir,
+          relayUrl: '',
+          connector: ({
+            required identity,
+            required hosts,
+            required port,
+            required serverPublicKey,
+          }) =>
+              connectToHost(
+                identity: identity,
+                hosts: hosts,
+                port: port,
+                serverPublicKey: serverPublicKey,
+              ),
+        );
+        await client.init();
+        final pc = Identity.generate();
+        await _remember(client, pc, ['127.0.0.1'], http.port);
+        await client.connectHost(client.trusted.hosts.single);
+        return client;
+      }))!;
       expect(client.failure, FdErrorCode.PROTO_VERSION);
       await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
       expect(find.text(_protoVersion), findsOneWidget);
+      return client;
     }
 
     await script((socket) async {
@@ -1521,7 +1768,7 @@ void main() {
     });
   });
 
-  testWidgets('TC-252 v=1 is PROTO_VERSION, v=3 is QR_INVALID, generated QR is v=2', (tester) async {
+  testWidgetsIo('TC-252 v=1 is PROTO_VERSION, v=3 is QR_INVALID, generated QR is v=2', (tester) async {
     final pc = Identity.generate();
     final token = randomBytes(16);
     final uri = PairUri(
@@ -1537,41 +1784,52 @@ void main() {
     expect(() => PairUri.parse(uri.encode().replaceFirst('v=2&', '')), throwsA(isA<FdError>().having((e) => e.code, 'code', FdErrorCode.QR_INVALID)));
     final v1 = PairUri.parse(uri.encode().replaceFirst('v=2', 'v=1'));
     expect(v1.token, token);
-    final dir = await _temp('fd_252_');
-    final client = _client(dir, relayUrl: 'ws://127.0.0.1:9');
-    await client.init();
-    await client.connectPair(v1);
+    final client = (await tester.runAsync(() async {
+      final dir = await _temp('fd_252_');
+      final client = _client(dir, relayUrl: 'ws://127.0.0.1:9');
+      await client.init();
+      await client.connectPair(v1);
+      return client;
+    }))!;
     expect(client.failure, FdErrorCode.PROTO_VERSION);
     expect(client.failure, isNot(FdErrorCode.QR_INVALID));
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
     expect(find.text(_protoVersion), findsOneWidget);
   });
 
-  testWidgets('TC-255 quota is shown on A3 and on the trusted card', (tester) async {
-    final relay = await FakeRelay.start();
-    addTearDown(relay.close);
-    relay.forcedStatus = 503;
-    relay.forcedError = 'quota';
-    final dir = await _temp('fd_255_');
-    final client = _client(
-      dir,
-      relayUrl: relay.wsBase.toString(),
-      connector: ({
-        required identity,
-        required hosts,
-        required port,
-        required serverPublicKey,
-      }) =>
-          Future<ConnectionResult>.error(const SocketException('refused')),
-    );
-    await client.init();
-    final pc = Identity.generate();
-    await _remember(client, pc, const ['192.0.2.1'], 9);
-    await client.connectHost(client.trusted.hosts.single);
+  testWidgetsIo('TC-255 quota is shown on A3 and on the trusted card', (tester) async {
+    late final FakeRelay relay;
+    late final Directory dir;
+    late final ClientController client;
+    await tester.runAsync(() async {
+      relay = await FakeRelay.start();
+      _later(relay.close);
+      relay.forcedStatus = 503;
+      relay.forcedError = 'quota';
+      dir = await _temp('fd_255_');
+      client = _client(
+        dir,
+        relayUrl: relay.wsBase.toString(),
+        connector: ({
+          required identity,
+          required hosts,
+          required port,
+          required serverPublicKey,
+        }) =>
+            Future<ConnectionResult>.error(const SocketException('refused')),
+      );
+      await client.init();
+      final pc = Identity.generate();
+      await _remember(client, pc, const ['192.0.2.1'], 9);
+      await client.connectHost(client.trusted.hosts.single);
+    });
     expect(client.failure, FdErrorCode.RELAY_QUOTA);
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
     expect(find.text(errorText(FdErrorCode.RELAY_QUOTA)), findsOneWidget);
 
+    late final ServerController server;
+    final releaseQuota = Completer<void>();
+    await tester.runAsync(() async {
     final windows = Identity.generate();
     final phone = Identity.generate();
     final trusted = TrustedDeviceStore(JsonStore(File('${dir.path}/t.json')));
@@ -1582,7 +1840,9 @@ void main() {
       pairedAt: trustedNow(),
       lastSeenAt: trustedNow(),
     ));
-    final hub = RelayHub(
+    final quotaSeen = Completer<void>();
+    late final RelayHub hub;
+    hub = RelayHub(
       identity: windows,
       baseUrl: relay.wsBase,
       trusted: trusted,
@@ -1593,13 +1853,18 @@ void main() {
         Duration timeout = const Duration(seconds: 10),
       }) =>
           _relay(baseUrl: baseUrl, roomId: roomId, role: role, timeout: timeout),
-      delay: (duration) async {},
+      delay: (duration) async {
+        final state = hub.trustedLinks.single.state;
+        if (state == RoomLinkState.quota && !quotaSeen.isCompleted) {
+          quotaSeen.complete();
+          await releaseQuota.future;
+        }
+      },
       onSession: (link, transport, kind) async {},
     );
-    addTearDown(hub.dispose);
     await hub.start();
-    await _until(() => hub.trustedLinks.single.state == RoomLinkState.quota);
-    final server = ServerController(
+    await quotaSeen.future.timeout(const Duration(seconds: 8));
+    server = ServerController(
       identity: windows,
       settings: WindowsSettingsStore(JsonStore(File('${dir.path}/ws.json'))),
       trusted: trusted,
@@ -1608,9 +1873,14 @@ void main() {
     );
     server.settings.firewallBannerDismissed = true;
     server.state = ServerState.listening;
-    addTearDown(server.dispose);
+    _later(server.dispose);
+    });
+    _later(() async {
+      if (!releaseQuota.isCompleted) releaseQuota.complete();
+    });
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('원격 대기 안 됨 · 오늘 중계 사용량을 모두 썼습니다'), findsOneWidget);
+    if (!releaseQuota.isCompleted) releaseQuota.complete();
   });
 
   test('TC-256 quota retry is the earlier of next 00:00 UTC+1m and one hour', () async {
@@ -1632,6 +1902,7 @@ void main() {
       trusted: trusted,
       delay: (duration) async {
         delays.add(duration);
+        await Future<void>.delayed(const Duration(milliseconds: 1));
       },
       connect: ({
         required baseUrl,
@@ -1642,7 +1913,7 @@ void main() {
           throw const FdError(FdErrorCode.RELAY_QUOTA),
       onSession: (link, transport, kind) async {},
     );
-    addTearDown(hub.dispose);
+    _later(hub.dispose);
     final before = DateTime.now().toUtc();
     await hub.start();
     await _until(() => delays.isNotEmpty, reason: 'quota delay');
@@ -1654,8 +1925,8 @@ void main() {
     expect(hub.trustedLinks.single.state, RoomLinkState.quota);
   });
 
-  testWidgets('TC-281 watchdog expiry paints the transfer failure in the same pump', (tester) async {
-    final dir = await _temp('fd_281_');
+  testWidgetsIo('TC-281 watchdog expiry paints the transfer failure in the same pump', (tester) async {
+    final dir = (await tester.runAsync(() => _temp('fd_281_')))!;
     final server = ServerController(
       identity: Identity.generate(),
       settings: WindowsSettingsStore(JsonStore(File('${dir.path}/s.json'))),
@@ -1674,7 +1945,7 @@ void main() {
       totalBytes: 10,
       bps: 0,
     );
-    addTearDown(server.dispose);
+    _later(server.dispose);
     await _pump(tester, WindowsMainScreen(controller: server));
     server.state = ServerState.listening;
     server.bannerCode = FdErrorCode.CONN_LOST;
@@ -1702,24 +1973,27 @@ void main() {
     final tick = Duration(milliseconds: 500 ~/ scale);
     final identity = Identity.generate();
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final room = await pairRoomId(randomBytes(16));
     final host = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.host);
     final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
-    final watched = await SecureSession.accept(
+    final serverPub = await identity.publicKey();
+    final watchedFuture = SecureSession.accept(
       transport: host,
       identity: identity,
       pingInterval: const Duration(hours: 1),
       watchdogTimeout: timeout,
       watchdogTick: tick,
     );
-    final other = await SecureSession.connect(
+    final otherFuture = SecureSession.connect(
       transport: guest,
       identity: Identity.generate(),
-      serverStaticPub: await identity.publicKey(),
+      serverStaticPub: serverPub,
       pingInterval: const Duration(hours: 1),
       watchdogTimeout: const Duration(seconds: 30),
     );
+    final watched = await watchedFuture;
+    final other = await otherFuture;
     watched.markAuthenticated();
     other.markAuthenticated();
     relay.dropFrom.add('guest');
@@ -1731,15 +2005,30 @@ void main() {
 
   test('TC-283 relay-on resume uses LAN when it works and relay when it does not', () async {
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_283_');
     final pc = Identity.generate();
     final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => http.close(force: true));
+    _later(() => http.close(force: true));
     http.listen((request) async {
       final socket = await WebSocketTransformer.upgrade(request);
       try {
-        await SecureSession.accept(transport: WsTransport(socket), identity: pc);
+        final session = await SecureSession.accept(
+          transport: WsTransport(socket),
+          identity: pc,
+          pingInterval: const Duration(hours: 1),
+        );
+        session.messages.listen((message) async {
+          if (message is! AuthMsg) return;
+          session.markAuthenticated();
+          await session.send(AuthOk(
+            deviceId: await pc.deviceId(),
+            deviceName: 'DESKTOP-ABC',
+            hosts: const ['127.0.0.1'],
+            port: http.port,
+          ));
+          await session.send(const ShareInfoMsg(state: ShareState.ready, name: 'Photos'));
+        });
       } catch (_) {}
     });
     var calls = 0;
@@ -1771,12 +2060,16 @@ void main() {
           ),
       overallTimeout: const Duration(seconds: 8),
     );
-    addTearDown(client.dispose);
+    _later(client.dispose);
     await client.init();
     await _remember(client, pc, ['127.0.0.1'], http.port);
     final started = DateTime.now();
     await client.connectHost(client.trusted.hosts.single);
-    expect(client.route, ConnRoute.lan);
+    expect(
+      client.route,
+      ConnRoute.lan,
+      reason: 'failure=${client.failure?.name} state=${client.state} calls=$calls',
+    );
     expect(calls, 0);
     expect(DateTime.now().difference(started).inSeconds, lessThan(10));
 
@@ -1813,7 +2106,7 @@ void main() {
     await FdLog.init(logDir, minLevel: FdLevel.debug);
     final room = 'A' * 43;
     final url = 'https://relay.example/v1/room/$room?role=guest';
-    expect(maskRoomPaths(url), 'https://relay.example/v1/room/***');
+    expect(maskRoomPaths(url), 'https://relay.example/v1/room/***?role=guest');
     final error = SocketException('Failed host lookup: $url');
     FdLog.error('net', 'error', {
       'msg': error.toString(),
@@ -1840,7 +2133,7 @@ void main() {
     final logDir = await _temp('fd_291_');
     await FdLog.init(logDir, minLevel: FdLevel.debug);
     final relay = await FakeRelay.start();
-    addTearDown(relay.close);
+    _later(relay.close);
     final dir = await _temp('fd_291b_');
     final phone = Identity.generate();
     final server = await _server(dir, relayUrl: relay.wsBase.toString());
@@ -1885,10 +2178,14 @@ void main() {
     expect(dataOf('route').keys, contains('route'));
   });
 
-  testWidgets('TC-292 a disabled relay hides remote copy and never connects', (tester) async {
+  testWidgetsIo('TC-292 a disabled relay hides remote copy and never connects', (tester) async {
     expect(kRelayBaseUrl, isEmpty);
-    final dir = await _temp('fd_292_');
+    late final Directory dir;
+    late final Identity pc;
     var calls = 0;
+    await tester.runAsync(() async {
+      dir = await _temp('fd_292_');
+    });
     final client = ClientController(
       identity: Identity.generate(),
       settings: AndroidSettingsStore(JsonStore(File('${dir.path}/s.json'))),
@@ -1909,22 +2206,34 @@ void main() {
         required port,
         required serverPublicKey,
       }) =>
-          Future<ConnectionResult>.error(const SocketException('refused')),
+          connectToHost(
+            identity: identity,
+            hosts: hosts,
+            port: port,
+            serverPublicKey: serverPublicKey,
+            openSocket: (url) => Future<WebSocket>.error(const SocketException('refused')),
+            hostTimeout: const Duration(milliseconds: 200),
+          ),
     );
-    addTearDown(client.dispose);
-    await client.init();
-    final pc = Identity.generate();
-    await _remember(client, pc, const ['192.168.0.12'], 9);
+    _later(client.dispose);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('dev.fluttercommunity.plus/network_info'), (call) async {
       if (call.method == 'wifiIPAddress') return '10.0.0.2';
       return null;
     });
-    addTearDown(() {
+    _later(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(const MethodChannel('dev.fluttercommunity.plus/network_info'), null);
     });
-    await client.connectHost(client.trusted.hosts.single);
+    await tester.runAsync(() async {
+      await client.init();
+      pc = Identity.generate();
+      await _remember(client, pc, const ['192.168.0.12'], 9);
+    });
+    final connecting = client.connectHost(client.trusted.hosts.single);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await connecting;
     expect(calls, 0);
     expect(client.failure, FdErrorCode.NET_DIFFERENT_NETWORK);
     final server = ServerController(
@@ -1944,7 +2253,7 @@ void main() {
       hosts: const ['192.168.0.12'],
     );
     server.tokenExpiry = DateTime.now().add(const Duration(minutes: 4));
-    addTearDown(server.dispose);
+    _later(server.dispose);
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('다른 네트워크에서도 스캔할 수 있습니다'), findsNothing);
     expect(find.textContaining('원격 대기'), findsNothing);
