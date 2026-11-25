@@ -1102,3 +1102,27 @@ TC-240은 두 번 같은 코드(`RELAY_UNAVAILABLE`, 로그 stage는 나중 실�
 - TC-152: 기존 SKIP. `Message`가 sealed라 알 수 없는 offer kind를 넣어 `send_offer`를 보낼 공개 API가 없음.
 - TC-272: vitest `it.skip`. workerd에 `child_process` 없음(relay 단계 `tsc --noEmit` PASS로 대체).
 - 기기 조작·`wrangler deploy`·커밋 없음. §18.6·§18.5의 실기기 검증 이관 항목은 그대로.
+
+## 20. 2차 재테스트 4 (보완 2차-4 이후, 2026-11-25)
+
+기준: 설계서 §18(§18.16), 테스트설계서 §10.3, 실기기 `검증_결과서_2차_1회차`. 보완 2차-4(`49cf52f`: 승인 카운트다운 0이면 시간 초과와 같이 종료, TC-227·검증 ㉖) 이후 각 단계 1회 재실행. 제품 구현 본문은 열지 않고 시그니처만 확인했다. 제품 코드·`devin_*` 미수정, 커밋·기기·`wrangler` 조작 없음. 이번 재테스트에서 고친 테스트 없음.
+
+### 20.1 단계 결과 (각 1회)
+
+| 단계 | 결과 | 집계 |
+|---|---|---|
+| `flutter test --plain-name "TC-227"` (app) | PASS | 2 PASS(W2 닫힘, 대기 중 guest 이탈) |
+| `npx tsc --noEmit` (relay) | PASS | 종료 코드 0 |
+| `npx vitest run --max-workers=1 --no-isolate` | PASS | 21 PASS / 1 SKIP (22) |
+| `dart analyze --fatal-infos` (fd_core) | PASS | 이슈 0 |
+| `dart test` | PASS | 106 PASS |
+| `flutter analyze --fatal-infos` | PASS | 이슈 0 |
+| `flutter test` | PASS | 155 PASS / 1 SKIP (156) |
+| `bash tool/test_all.sh` | PASS | 13단계 모두 PASS(analyze_fd_core · analyze_app · relay · dart_test · flutter_test · flutter_test_no_userprofile · build_apk · android_activity · saf_parent · error_report_net · crash_recorder · single_instance · build_windows), `fail=0` |
+
+### 20.2 남은 FAIL · 테스트 변경
+
+- 남은 FAIL 없음. §19.3의 TC-227 카운트다운 0 FAIL은 보완 2차-4에서 해소되어 targeted · 전체 flutter 스위트 · `test_all.sh` 세 곳 모두 통과.
+- 재테스트 4에서 고친 테스트 없음. 단언 완화·제품 동작 우회 없음. 앱 스위트가 153→155 PASS로 늘어난 것은 보완 커밋의 `devin_pair_fix3_test.dart` 추가분이며, 이 파일은 수정하지 않았다.
+- SKIP은 기존 2건 그대로: TC-152(sealed `Message`), TC-272(workerd `child_process`; relay `tsc --noEmit` PASS로 대체).
+- 기기 조작·`wrangler deploy`·커밋 없음. §18.5·§18.6의 실기기 검증 이관 항목은 그대로.
