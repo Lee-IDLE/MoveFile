@@ -952,10 +952,16 @@ class ServerController extends ChangeNotifier {
   }
 
   Future<void> _revokeNow(String deviceId, Future<void> removal) async {
-    // Stop reconnecting first, but let the active socket carry AUTH_REVOKED.
-    relayHub?.revoke(deviceId, closeSocket: false);
     final session = _session;
-    if (session != null && _sessionDeviceId == deviceId) {
+    final active = session != null && _sessionDeviceId == deviceId;
+    // Stop reconnecting first. An active relay session carries AUTH_REVOKED and
+    // closes 4004 itself; an idle room socket closes with 1000 so the room has
+    // no host and the revoked phone gets NET_PC_OFFLINE (§18.5.5, ㉚).
+    relayHub?.revoke(
+      deviceId,
+      closeSocket: !(active && sessionRoute == ConnRoute.relay),
+    );
+    if (session != null && active) {
       try {
         await session.send(const ErrorMsg(code: FdErrorCode.AUTH_REVOKED));
       } catch (_) {}

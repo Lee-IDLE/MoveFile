@@ -198,7 +198,9 @@ class ResultScreen extends StatelessWidget {
           ),
         );
       } else {
-        Navigator.of(context).pushReplacement(
+        // §4.1: A3 뒤로 → A1. Replacing A6 alone would leave the dead A4
+        // underneath (it still shows 연결됨), so start over from A1.
+        Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute<void>(
             builder: (_) => ConnectingScreen(
               controller: controller,
@@ -206,6 +208,7 @@ class ResultScreen extends StatelessWidget {
               host: controller.lastHost,
             ),
           ),
+          (route) => route.isFirst,
         );
       }
       return;
@@ -218,7 +221,7 @@ class ResultScreen extends StatelessWidget {
       );
       return;
     }
-    Navigator.of(context).pushReplacement(
+    Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(
         builder: (_) => ConnectingScreen(
           controller: controller,
@@ -226,6 +229,7 @@ class ResultScreen extends StatelessWidget {
           host: controller.lastHost,
         ),
       ),
+      (route) => route.isFirst,
     );
   }
 }

@@ -19,6 +19,8 @@ class PairApprovalDialog extends StatefulWidget {
 }
 
 class _PairApprovalDialogState extends State<PairApprovalDialog> {
+  bool _closed = false;
+
   @override
   void initState() {
     super.initState();
@@ -32,9 +34,11 @@ class _PairApprovalDialogState extends State<PairApprovalDialog> {
   }
 
   void _closeWhenDone() {
-    if (widget.controller.pendingApproval == null && mounted) {
-      Navigator.of(context).maybePop();
-    }
+    if (_closed || widget.controller.pendingApproval != null || !mounted) return;
+    _closed = true;
+    // `maybePop` honours PopScope(canPop: false) and does nothing; the dialog
+    // must go once the approval ends. Esc/barrier stay blocked.
+    Navigator.of(context).pop();
   }
 
   @override
