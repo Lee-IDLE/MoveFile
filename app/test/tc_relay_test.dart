@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:folder_download/android/client_controller.dart';
 import 'package:folder_download/android/connector.dart';
 import 'package:folder_download/android/screens/connecting_screen.dart';
+import 'package:folder_download/android/screens/home_screen.dart';
 import 'package:folder_download/android/screens/ready_screen.dart';
 import 'package:folder_download/android/screens/result_screen.dart';
 import 'package:folder_download/common/error_report.dart';
@@ -130,6 +131,7 @@ Future<ServerController> _server(
 
 ClientController _client(
   Directory dir, {
+  Identity? identity,
   String relayUrl = 'ws://127.0.0.1:9',
   HostConnector? connector,
   Future<bool> Function()? isOnMobileData,
@@ -140,7 +142,7 @@ ClientController _client(
   Duration authTimeout = const Duration(milliseconds: 800),
 }) {
   final client = ClientController(
-    identity: Identity.generate(),
+    identity: identity ?? Identity.generate(),
     settings: AndroidSettingsStore(JsonStore(File('${dir.path}/settings.json'))),
     trusted: TrustedHostStore(JsonStore(File('${dir.path}/hosts.json'))),
     relayBaseUrl: relayUrl,
@@ -946,7 +948,7 @@ void main() {
     expect(connected.isCompleted, isFalse);
   });
 
-  testWidgetsIo('TC-227 W2 and A3 show the same code and the dialog cannot be dismissed', (tester) async {
+  testWidgetsIo('TC-227 W2 shows the code, survives Esc/outside tap, and closes on allow/reject/0', (tester) async {
     final dir = (await tester.runAsync(() => _temp('fd_227_')))!;
     final server = ServerController(
       identity: Identity.generate(),
@@ -970,22 +972,26 @@ void main() {
       port: server.port,
       hosts: server.hosts,
     );
-    server.pendingApproval = const PairRequest(
-      deviceName: 'Galaxy S24',
-      confirmCode: '4817',
-      timeout: Duration(seconds: 30),
-    );
-    server.approvalSeconds = 27;
     _later(server.dispose);
-    await _pump(
-      tester,
-      Stack(
-        children: [
-          WindowsMainScreen(controller: server),
-          PairApprovalDialog(controller: server, request: server.pendingApproval!),
-        ],
-      ),
-    );
+
+    // Pump W1 first and raise the approval afterwards: the dialog must come
+    // from the product's W1 listener, not from a test-stacked widget.
+    await _pump(tester, WindowsMainScreen(controller: server));
+    void raise() {
+      server.pendingApproval = const PairRequest(
+        deviceName: 'Galaxy S24',
+        confirmCode: '4817',
+        timeout: Duration(seconds: 30),
+      );
+      server.approvalSeconds = 27;
+      server.notifyListeners();
+    }
+
+    raise();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
+    expect(find.text('새 기기 연결 요청'), findsOneWidget);
     expect(find.text('Galaxy S24이(가) 다른 네트워크에서 이 PC에 연결하려고 합니다.'), findsOneWidget);
     expect(find.text('4817'), findsWidgets);
     expect(find.text('27초 후 자동으로 거부됩니다'), findsOneWidget);
@@ -995,18 +1001,46 @@ void main() {
     expect(Focus.of(tester.element(find.text('거부'))).hasFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
-    expect(find.text('새 기기 연결 요청'), findsOneWidget);
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
     await tester.tapAt(const Offset(8, 8));
     await tester.pump();
-    expect(find.text('새 기기 연결 요청'), findsOneWidget);
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
     server.approvalSeconds = 26;
     server.notifyListeners();
     await tester.pump();
     expect(find.text('26초 후 자동으로 거부됩니다'), findsOneWidget);
+
+    // [허용] — W2 must leave the widget tree, not merely flip controller state.
+    await tester.tap(find.text('허용'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(server.pendingApproval, isNull, reason: 'controller state after allow');
+    expect(find.byType(PairApprovalDialog), findsNothing);
+    expect(find.text('새 기기 연결 요청'), findsNothing);
+
+    // [거부] — same: the dialog is gone.
+    raise();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
+    await tester.tap(find.text('거부'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PairApprovalDialog), findsNothing);
+    expect(find.text('새 기기 연결 요청'), findsNothing);
+
+    // Countdown reaching 0 auto-rejects and closes W2 (real-device finding).
+    raise();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
     server.approvalSeconds = 0;
     server.notifyListeners();
     await tester.pump();
-    expect(find.text('0초 후 자동으로 거부됩니다'), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PairApprovalDialog), findsNothing);
+    expect(find.text('새 기기 연결 요청'), findsNothing);
+    expect(server.pendingApproval, isNull, reason: 'auto reject at 0');
 
     final client = _client(dir);
     client.stage = ConnectStage.approval;
@@ -1016,6 +1050,48 @@ void main() {
     await _pump(tester, ConnectingScreen(controller: client, autoStart: false));
     expect(find.text('PC 화면에서 [허용]을 눌러 주세요'), findsOneWidget);
     expect(find.text('4817'), findsWidgets);
+  });
+
+  testWidgetsIo('TC-227 W2 closes while the pairing guest disconnects', (tester) async {
+    late final FakeRelay relay;
+    late final ServerController server;
+    late final SecureSession session;
+    await tester.runAsync(() async {
+      relay = await FakeRelay.start();
+      _later(relay.close);
+      final dir = await _temp('fd_227b_');
+      server = await _server(dir, relayUrl: relay.wsBase.toString());
+    });
+    await _pump(tester, WindowsMainScreen(controller: server));
+    await tester.runAsync(() async {
+      final token = Uint8List.fromList(server.token!);
+      final guest = await _relay(
+        baseUrl: relay.wsBase,
+        roomId: await pairRoomId(token),
+        role: RelayRole.guest,
+      );
+      session = await SecureSession.connect(
+        transport: guest,
+        identity: Identity.generate(),
+        serverStaticPub: server.publicKey,
+        pingInterval: const Duration(hours: 1),
+      );
+      await session.send(AuthMsg(mode: 'pair', token: token, deviceName: 'Galaxy S24'));
+      await _until(() => server.pendingApproval != null, reason: 'pair approval');
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
+    expect(find.text('Galaxy S24이(가) 다른 네트워크에서 이 PC에 연결하려고 합니다.'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await session.close();
+      await _until(() => server.pendingApproval == null, reason: 'approval cancelled');
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PairApprovalDialog), findsNothing);
+    expect(find.text('새 기기 연결 요청'), findsNothing);
   });
 
   test('TC-228 pair-link lifetime and room-kind auth rules', () async {
@@ -1560,14 +1636,17 @@ void main() {
     expect(find.text('직접'), findsNothing);
   });
 
-  testWidgetsIo('TC-247 revoke closes the link with 1000 and removes the card', (tester) async {
+  testWidgetsIo('TC-247 revoke of a connected device revokes the session, removes the card and never reconnects', (tester) async {
     late final ServerController server;
     late final SecureSession session;
     late final RelayTransport guest;
+    late final FakeRelay relay;
     late final String phoneId;
+    late final String room;
+    late final int upgradesBefore;
     final inbox = <Message>[];
     await tester.runAsync(() async {
-      final relay = await FakeRelay.start();
+      relay = await FakeRelay.start();
       _later(relay.close);
       final dir = await _temp('fd_247_');
       final phone = Identity.generate();
@@ -1580,7 +1659,7 @@ void main() {
         lastSeenAt: trustedNow(),
       ));
       await server.relayHub!.syncTrusted();
-      final room = await trustedRoomIdOf(phone, server.publicKey);
+      room = await trustedRoomIdOf(phone, server.publicKey);
       await _until(() => server.relayHub!.trustedLinks.any((l) => l.state == RoomLinkState.waiting));
       guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
       session = await SecureSession.connect(
@@ -1593,6 +1672,9 @@ void main() {
       await session.send(AuthMsg(mode: 'resume', deviceName: 'Galaxy S24'));
       await _until(() => server.state == ServerState.connected);
       phoneId = await phone.deviceId();
+      upgradesBefore = relay.upgrades
+          .where((u) => u.uri.path == '/v1/room/$room')
+          .length;
     });
     await _pump(tester, WindowsMainScreen(controller: server));
     expect(find.text('Galaxy S24'), findsWidgets);
@@ -1612,6 +1694,72 @@ void main() {
     expect(inbox.whereType<ErrorMsg>().map((m) => m.code), contains(FdErrorCode.AUTH_REVOKED));
     expect(guest.closeCode, 4004);
     expect(server.relayHub!.trustedLinks, isEmpty);
+    expect(server.roomLinkFor(phoneId), isNull);
+    // The revoked link must not come back after the normal retry delay.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1500)));
+    expect(
+      relay.upgrades.where((u) => u.uri.path == '/v1/room/$room').length,
+      upgradesBefore,
+      reason: 'no trusted RoomLink reconnect after revoke',
+    );
+  });
+
+  testWidgetsIo('TC-247 revoke of a waiting trusted link closes it with 1000 and never reconnects', (tester) async {
+    late final FakeRelay relay;
+    late final ServerController server;
+    late final String phoneId;
+    late final String room;
+    late final int upgradesBefore;
+    await tester.runAsync(() async {
+      relay = await FakeRelay.start();
+      _later(relay.close);
+      final dir = await _temp('fd_247b_');
+      final phone = Identity.generate();
+      phoneId = await phone.deviceId();
+      server = await _server(dir, relayUrl: relay.wsBase.toString());
+      await server.trusted.upsert(TrustedDevice(
+        deviceId: phoneId,
+        name: 'Galaxy S24',
+        publicKey: b64urlEncode(await phone.publicKey()),
+        pairedAt: trustedNow(),
+        lastSeenAt: trustedNow(),
+      ));
+      await server.relayHub!.syncTrusted();
+      room = await trustedRoomIdOf(phone, server.publicKey);
+      await _until(
+        () => server.roomLinkFor(phoneId)?.state == RoomLinkState.waiting,
+        reason: 'waiting trusted link',
+      );
+      upgradesBefore = relay.upgrades
+          .where((u) => u.uri.path == '/v1/room/$room')
+          .length;
+    });
+    await _pump(tester, WindowsMainScreen(controller: server));
+    expect(find.text('Galaxy S24'), findsWidgets);
+    await tester.tap(find.text('해제'));
+    await tester.pump();
+    await tester.tap(find.text('해제').last);
+    await tester.runAsync(() async {
+      await _until(() => server.roomLinkFor(phoneId) == null, reason: 'link removed');
+    });
+    await tester.pump();
+    expect(find.text('Galaxy S24'), findsNothing);
+    await tester.runAsync(() => _until(
+      () => relay.closeCodes.containsKey('$room:host'),
+      reason: 'link close observed by relay',
+    ));
+    expect(
+      relay.closeCodes.containsKey('$room:host'),
+      isTrue,
+      reason: 'link socket was closed by revoke',
+    );
+    expect(relay.closeCodes['$room:host'], 1000, reason: 'link socket closed by revoke');
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1500)));
+    expect(
+      relay.upgrades.where((u) => u.uri.path == '/v1/room/$room').length,
+      upgradesBefore,
+      reason: 'no trusted RoomLink reconnect after revoke',
+    );
   });
 
   test('TC-248 a revoked guest finds no host and a LAN resume is AUTH_UNKNOWN_DEVICE', () async {
@@ -1629,8 +1777,11 @@ void main() {
     ));
     await server.relayHub!.syncTrusted();
     await server.revokeDevice(await phone.deviceId());
+    // Use the *revoked* phone identity: a different phone has no trusted link
+    // to begin with, so it would pass without testing the revoke at all.
     final client = _client(
       dir,
+      identity: phone,
       relayUrl: relay.wsBase.toString(),
       peerWait: const Duration(milliseconds: 200),
       connector: ({
@@ -1644,7 +1795,13 @@ void main() {
     await client.init();
     await _remember(client, server.identity, const ['192.0.2.1'], server.port);
     await client.connectHost(client.trusted.hosts.single);
-    expect(client.failure, FdErrorCode.NET_PC_OFFLINE);
+    expect(client.failure, FdErrorCode.NET_PC_OFFLINE, reason: 'revoked phone must not see CONN_LOST');
+
+    // The revoked phone's trusted room really has no host left on the relay.
+    final room = await trustedRoomIdOf(phone, server.publicKey);
+    final guest = await _relay(baseUrl: relay.wsBase, roomId: room, role: RelayRole.guest);
+    expect(guest.peerPresent, isFalse, reason: 'revoked trusted room has no host');
+    await guest.close();
 
     final socket = await WebSocket.connect('ws://127.0.0.1:${server.port}/fd');
     _later(() => socket.close());
@@ -1659,6 +1816,51 @@ void main() {
     await session.send(AuthMsg(mode: 'resume', deviceName: 'Phone'));
     await session.closed.timeout(const Duration(seconds: 5));
     expect(inbox.whereType<ErrorMsg>().single.code, FdErrorCode.AUTH_UNKNOWN_DEVICE);
+  });
+
+  test('TC-248 after W1 revokes a connected phone, its next tap sees NET_PC_OFFLINE, not CONN_LOST', () async {
+    final relay = await FakeRelay.start();
+    _later(relay.close);
+    final dir = await _temp('fd_248b_');
+    final phone = Identity.generate();
+    final server = await _server(dir, relayUrl: relay.wsBase.toString());
+    await server.trusted.upsert(TrustedDevice(
+      deviceId: await phone.deviceId(),
+      name: 'Phone',
+      publicKey: b64urlEncode(await phone.publicKey()),
+      pairedAt: trustedNow(),
+      lastSeenAt: trustedNow(),
+    ));
+    await server.relayHub!.syncTrusted();
+    await _until(
+      () => server.relayHub!.trustedLinks.any((l) => l.state == RoomLinkState.waiting),
+      reason: 'waiting trusted link',
+    );
+
+    // The same controller the user had connected before W1 revoked the device.
+    final client = _client(
+      dir,
+      identity: phone,
+      relayUrl: relay.wsBase.toString(),
+      peerWait: const Duration(milliseconds: 200),
+      connector: ({
+        required identity,
+        required hosts,
+        required port,
+        required serverPublicKey,
+      }) =>
+          Future<ConnectionResult>.error(const SocketException('refused')),
+    );
+    await client.init();
+    await _remember(client, server.identity, const ['192.0.2.1'], server.port);
+    await client.connectHost(client.trusted.hosts.single);
+    expect(client.state, ConnState.connected, reason: 'first relay connect');
+    expect(client.route, ConnRoute.relay);
+
+    await server.revokeDevice(await phone.deviceId());
+    await _until(() => client.state == ConnState.failed, reason: 'revoked session ended');
+    await client.connectHost(client.trusted.hosts.single);
+    expect(client.failure, FdErrorCode.NET_PC_OFFLINE);
   });
 
   testWidgetsIo('TC-250 hello v=1 raises the version banner on LAN and relay', (tester) async {
@@ -2313,5 +2515,72 @@ void main() {
     expect(fromFile.length, 43);
     final restored = Identity(b64urlDecode(b64urlEncode(pc.privateSeed)));
     expect(await restored.deviceId(), await pc.deviceId());
+  });
+
+  testWidgetsIo('§4.1 CONN_LOST on A6: [완료] returns to A1 and the PC can be tapped again', (tester) async {
+    final dir = (await tester.runAsync(() => _temp('fd_041_')))!;
+    final lanAttempts = <int>[];
+    final client = _client(
+      dir,
+      isOnMobileData: () async => false,
+      connector: ({
+        required identity,
+        required hosts,
+        required port,
+        required serverPublicKey,
+      }) {
+        lanAttempts.add(port);
+        return Future<ConnectionResult>.error(const SocketException('refused'));
+      },
+    );
+    await tester.runAsync(() async {
+      await client.init();
+      await _remember(client, Identity.generate(), const ['192.0.2.1'], 9);
+    });
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      theme: buildAppTheme(Brightness.light),
+      home: HomeScreen(controller: client),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('DESKTOP-ABC'), findsOneWidget);
+
+    // A4 is still underneath when the transfer fails with a relay CONN_LOST.
+    nav.currentState!.push(MaterialPageRoute(builder: (_) => const Text('A4-DEAD')));
+    await tester.pumpAndSettle();
+    expect(find.text('A4-DEAD'), findsOneWidget);
+    final result = TransferResult(
+      outcome: TransferOutcome.failed,
+      ok: 0,
+      skipped: 0,
+      failed: 1,
+      totalBytes: 10,
+      duration: const Duration(seconds: 1),
+      failures: const [],
+      code: FdErrorCode.CONN_LOST,
+    );
+    nav.currentState!.push(MaterialPageRoute(
+      builder: (_) => ResultScreen(controller: client, result: result),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('전송이 중단되었습니다'), findsOneWidget);
+    expect(find.text(_connLost), findsOneWidget);
+
+    await tester.tap(find.text('완료'));
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.text('A4-DEAD'), findsNothing, reason: 'no dead A4 left on the stack');
+    expect(nav.currentState!.canPop(), isFalse, reason: 'A1 is the first route');
+
+    // From A1 the user can start a new connection to the trusted PC.
+    lanAttempts.clear();
+    await tester.tap(find.text('DESKTOP-ABC'));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    expect(lanAttempts, isNotEmpty, reason: 'reconnect started from A1');
+    // Let the new attempt's injected timers finish before the fake zone closes.
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
   });
 }

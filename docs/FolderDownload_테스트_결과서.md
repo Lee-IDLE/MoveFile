@@ -1061,3 +1061,44 @@ TC-240은 두 번 같은 코드(`RELAY_UNAVAILABLE`, 로그 stage는 나중 실�
 - ㉚ 신뢰 해제 후 중계 차단: 실기기.
 - ⑥·⑪·⑲ 같은 망 회귀, ①~⑤ 간단 회귀.
 - 결과서에 적을 항목: ㉔ 전송 1회의 DO 요청 수, 중계 속도(참고 2 MB/s), 설계서 §18.16-6 미확인 사항(DO 한도 예외 문구, Error 1027 상태 코드, 수신 20:1 과금).
+
+## 19. 2차 재테스트 3 (보완 2차-3 이후, 2026-11-25)
+
+기준: 설계서 §18(§18.16), 테스트설계서 §10.3, 실기기 `검증_결과서_2차_1회차`(㉖ W2 미닫힘, ㉚ CONN_LOST 문구). 제품 구현 본문은 열지 않고 `trail skeleton`으로 시그니처만 확인했다. 제품 코드·`devin_*` 미수정, 커밋·기기·`wrangler` 조작 없음.
+
+### 19.1 단계 결과 (각 1회)
+
+| 단계 | 결과 | 집계 |
+|---|---|---|
+| `npx tsc --noEmit` (relay) | PASS | 종료 코드 0 |
+| `npx vitest run --max-workers=1 --no-isolate` | PASS | 21 PASS / 1 SKIP (22) |
+| `dart analyze --fatal-infos` (fd_core) | PASS | 이슈 0 |
+| `dart test` | PASS | 106 PASS |
+| `flutter analyze --fatal-infos` | PASS | 이슈 0 |
+| `flutter test` | FAIL | 153 PASS / 1 SKIP / 1 FAIL (`tc_relay_test.dart` TC-227) |
+| `bash tool/test_all.sh` | FAIL | 11단계 PASS(analyze 2 · relay · dart_test · build_apk · android_activity · saf_parent · error_report_net · crash_recorder · single_instance · build_windows), flutter_test·flutter_test_no_userprofile 2단계 FAIL(각 153 PASS / 1 SKIP / 1 FAIL). `fail=1` |
+
+두 flutter 스위트의 FAIL은 같은 TC-227 한 건이고 SKIP은 기존 TC-152다.
+
+### 19.2 새·강화 테스트 (old → new, 설계보다 느슨하지 않음)
+
+- TC-227(W2 닫힘): 테스트가 `PairApprovalDialog`를 직접 스택하고 `0초`·`4817`을 `findsWidgets`로 느슨하게 둠 → W1 리스너가 띄운 실제 다이얼로그를 쓰고, Esc·바깥 클릭에는 남는지 확인한 뒤 [허용]·[거부]·카운트다운 0 후 `find.byType(PairApprovalDialog)`와 `새 기기 연결 요청`이 **위젯 트리에서 사라짐**을 단언. 기기명·4자리 코드·첫 포커스 [거부]·W1 불투명도 0.3·A3 같은 코드 단언은 그대로다.
+- TC-227(대기 중 guest 이탈): 없음 → 실제 pair guest가 승인 대기 중 끊기면 W2가 닫히는 테스트 추가. §10.3 TC-223의 "승인 요청 취소(창 닫힘)"를 위젯 수준에서 확인하며 기대를 낮추지 않았다.
+- TC-247(연결 중 해제): 카드·`AUTH_REVOKED`+4004·링크 없음만 확인 → 여기에 `roomLinkFor(deviceId) == null`, 1.5초 뒤에도 그 trusted 룸의 업그레이드 수가 늘지 않음(재접속 없음)을 더함. 기존 단언은 그대로.
+- TC-247(대기 중 해제): 없음 → 링크가 `waiting`일 때 W1 [해제] 후 카드 즉시 제거, 중계가 본 host 소켓의 close 1000을 관측, 재접속 없음·업그레이드 수 불변을 확인. `fake_relay.dart`에는 관측용 close-code 맵만 추가했고 라우팅·close 동작은 바꾸지 않았다.
+- TC-248: 다른 `Identity`로 붙여 `NET_PC_OFFLINE`을 얻던 것 → **해제된 바로 그 phone identity**로 붙여 trusted 룸에 host가 없음(`peerPresent == false`)과, 같은 컨트롤러로 연결→해제→재탭해도 `NET_PC_OFFLINE`임을 단언. 기대 코드는 §10.3 그대로.
+- §4.1 내비게이션: 없음 → 중계 `CONN_LOST` A6에서 [완료] 누르면 A1로 `popUntil(first)`되고 dead A4가 스택에 남지 않으며, A1에서 신뢰 PC 탭이 재연결을 시작함을 확인. 주입 지점이 있어 skip 없음.
+
+### 19.3 남은 FAIL
+
+| TC | 관찰 | 기대 | 의심 파일(시그니처만) |
+|---|---|---|---|
+| TC-227 카운트다운 0 | `approvalSeconds == 0`·`notifyListeners()` 뒤에도 `PairApprovalDialog` 1개와 `새 기기 연결 요청`이 남고 `server.pendingApproval`도 `PairRequest` 유지 | 0이면 자동 거부되고 W2가 위젯 트리에서 사라짐(§10.3 TC-227). [허용]·[거부]·guest 이탈은 닫힘 | `app/lib/windows/server_controller.dart` `_onTick(void)`, `_clearApproval(void)`, `rejectPairing()`/`approvePairing()`/`_finishApproval(PairDecision)` · `app/lib/windows/pair_approval_dialog.dart` `_closeWhenDone(void)`. 실기기 ㉖ 관찰과 같음 |
+
+보강 관찰: 컨트롤러의 tick을 실제 1.3초 기다리거나 fake clock을 2초 진행해도 `approvalSeconds`는 1에서 내려가지 않았다. 제품 동작을 우회하는 래퍼·완화 단언을 넣지 않고 실패를 유지했다.
+
+### 19.4 건너뜀·이관
+
+- TC-152: 기존 SKIP. `Message`가 sealed라 알 수 없는 offer kind를 넣어 `send_offer`를 보낼 공개 API가 없음.
+- TC-272: vitest `it.skip`. workerd에 `child_process` 없음(relay 단계 `tsc --noEmit` PASS로 대체).
+- 기기 조작·`wrangler deploy`·커밋 없음. §18.6·§18.5의 실기기 검증 이관 항목은 그대로.

@@ -86,6 +86,10 @@ class FakeRelay {
   final List<RelayUpgradeCapture> upgrades = <RelayUpgradeCapture>[];
   final Map<String, _Room> _rooms = <String, _Room>{};
 
+  /// Close code the relay side saw from `<roomId>:<role>`, for link tests.
+  /// Observation only: it does not change how the fake relay routes or closes.
+  final Map<String, int?> closeCodes = <String, int?>{};
+
   List<String> get roomIds => _rooms.keys.toList();
   int socketsIn(String roomId) {
     final room = _rooms[roomId];
@@ -210,12 +214,15 @@ class FakeRelay {
     ws.listen(
       (event) => _onMessage(room, sock, event),
       onError: (_) => _onGone(room, sock, 4104, 'peer gone'),
-      onDone: () => _onGone(
-        room,
-        sock,
-        _propagateCode(ws.closeCode),
-        _propagateReason(ws),
-      ),
+      onDone: () {
+        closeCodes['$roomId:${sock.role}'] = ws.closeCode;
+        _onGone(
+          room,
+          sock,
+          _propagateCode(ws.closeCode),
+          _propagateReason(ws),
+        );
+      },
       cancelOnError: false,
     );
   }
