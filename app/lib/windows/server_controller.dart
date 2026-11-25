@@ -121,13 +121,24 @@ class ServerController extends ChangeNotifier {
 
   /// §18.5.4: W2 state while a remote pairing request waits for approval.
   PairRequest? pendingApproval;
-  int approvalSeconds = 0;
-  DateTime? _approvalDeadline;
+  int _approvalSeconds = 0;
   Timer? _approvalTick;
   Completer<PairDecision>? _approvalCompleter;
   SecureSession? _approvalSession;
   bool _approvalPending = false;
   final Map<SecureSession, Timer> _authTimers = {};
+
+  /// §18.5.4-5 / 디자인 §8.1: the displayed countdown is the timeout. Reaching
+  /// 0 — from the ticker or any other writer — ends the approval the same way.
+  int get approvalSeconds => _approvalSeconds;
+  set approvalSeconds(int value) {
+    _approvalSeconds = value < 0 ? 0 : value;
+    if (_approvalSeconds == 0 && pendingApproval != null) {
+      _finishApproval(PairDecision.timeout);
+      return;
+    }
+    notifyListeners();
+  }
 
   bool get qrVisible => pairUri != null && !netNoLan && bindError == null;
 
@@ -599,13 +610,10 @@ class ServerController extends ChangeNotifier {
   /// §18.5.4: default is the W2 window driven by [approvePairing]/[rejectPairing].
   Future<PairDecision> _approval(PairRequest request) {
     pendingApproval = request;
-    _approvalDeadline = DateTime.now().add(request.timeout);
-    approvalSeconds = request.timeout.inSeconds;
+    _approvalSeconds = request.timeout.inSeconds;
     _approvalTick?.cancel();
     _approvalTick = Timer.periodic(const Duration(seconds: 1), (_) {
-      final left = _approvalDeadline?.difference(DateTime.now()).inSeconds ?? 0;
-      approvalSeconds = left < 0 ? 0 : left;
-      notifyListeners();
+      approvalSeconds = _approvalSeconds > 0 ? _approvalSeconds - 1 : 0;
     });
     notifyListeners();
     // §18.16-7: the injection point replaces the window, not the pending state.
@@ -631,8 +639,7 @@ class ServerController extends ChangeNotifier {
   void _clearApproval() {
     _approvalCompleter = null;
     pendingApproval = null;
-    approvalSeconds = 0;
-    _approvalDeadline = null;
+    _approvalSeconds = 0;
     _approvalTick?.cancel();
     _approvalTick = null;
     _approvalPending = false;

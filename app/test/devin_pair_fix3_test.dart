@@ -11,6 +11,7 @@ import 'package:folder_download/common/json_store.dart';
 import 'package:folder_download/common/settings_store.dart';
 import 'package:folder_download/common/trusted_store.dart';
 import 'package:folder_download/ui/theme.dart';
+import 'package:folder_download/windows/main_screen.dart';
 import 'package:folder_download/windows/pair_approval_dialog.dart';
 import 'package:folder_download/windows/relay_hub.dart';
 import 'package:folder_download/windows/server_controller.dart';
@@ -84,7 +85,7 @@ Future<void> _deleteTemp(Directory dir) async {
 }
 
 void main() {
-  final clients = List<HttpClient>.generate(8, (_) => HttpClient());
+  final clients = List<HttpClient>.generate(24, (_) => HttpClient());
   var next = 0;
   HttpClient take() => clients[next++];
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -400,5 +401,88 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(controller.pendingApproval, isNull);
+  });
+
+  testWidgets(
+      '§18.5.4-5 the countdown running to 0 closes W2 and sends PAIR_TIMEOUT',
+      (tester) async {
+    late final Directory dir;
+    late final _FakeRelay relay;
+    late final ServerController controller;
+    late final SecureSession session;
+    late final List<Message> messages;
+    await tester.runAsync(() async {
+      dir = await Directory.systemTemp.createTemp('fd-countdown');
+      relay = await _FakeRelay.start();
+      final trusted = TrustedDeviceStore(
+        JsonStore(File('${dir.path}/trusted.json')),
+      );
+      controller = build(
+        dir,
+        relay,
+        trusted,
+        approvalTimeout: const Duration(seconds: 1),
+      );
+      await controller.start();
+    });
+    addTearDown(() => tester.runAsync(() async {
+          controller.dispose();
+          await relay.close();
+          await _deleteTemp(dir);
+        }));
+
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: WindowsMainScreen(controller: controller),
+      ),
+    );
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      final room = await pairRoomId(controller.token!);
+      final transport = await connectRelay(
+        baseUrl: Uri.parse(relay.url),
+        roomId: room,
+        role: RelayRole.guest,
+        httpClientFactory: take,
+      );
+      session = await SecureSession.connect(
+        transport: transport,
+        identity: Identity.generate(),
+        serverStaticPub: await controller.identity.publicKey(),
+      );
+      messages = <Message>[];
+      session.messages.listen(messages.add);
+      await session.send(
+        AuthMsg(mode: 'pair', token: controller.token, deviceName: 'Phone'),
+      );
+      await _wait(
+        () => controller.pendingApproval != null,
+        'pair_pending window',
+      );
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PairApprovalDialog), findsOneWidget);
+    expect(controller.pendingApproval, isNotNull);
+
+    // No test hooks: the product's own 1 s countdown ticks on the real clock.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1600)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PairApprovalDialog), findsNothing);
+    expect(find.text('새 기기 연결 요청'), findsNothing);
+    expect(controller.pendingApproval, isNull);
+    expect(
+      messages.whereType<ErrorMsg>().map((m) => m.code),
+      [FdErrorCode.PAIR_TIMEOUT],
+    );
   });
 }
