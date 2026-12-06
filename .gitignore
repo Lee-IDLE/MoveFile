@@ -26,3 +26,7 @@ windows/flutter/ephemeral/
 # Python
 __pycache__/
 *.pyc
+
+# Local agent/verification artifacts (may contain personal info)
+.l-stack/
+*.stackdump
